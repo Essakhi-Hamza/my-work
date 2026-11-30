@@ -14,6 +14,7 @@
 - Client identity files and vehicle/rental documents belong in private Storage, not plain text columns or public buckets.
 - Email, WhatsApp, six-hour return reminders, printable contracts/receipts and report exports must only be described as active after server-side providers and workflows are configured.
 - The application labels preview data. Client, vehicle, reservation and rental/payment previews persist in browser-local storage only. This is not a substitute for shared database persistence.
+- The customer app (`_rental-cars2`) does not use Supabase and does not update `notification_events`. The `read_at`-only restriction on authenticated updates does not affect it. Client notification updates still need testing with a linked client account.
 
 ## Current implementation limits
 
