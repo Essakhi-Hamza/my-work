@@ -14,7 +14,7 @@
 - Client identity files and vehicle/rental documents belong in private Storage, not plain text columns or public buckets.
 - Email, WhatsApp, six-hour return reminders, printable contracts/receipts and report exports must only be described as active after server-side providers and workflows are configured.
 - The application labels preview data. Client, vehicle, reservation and rental/payment previews persist in browser-local storage only. This is not a substitute for shared database persistence.
-- The customer app (`_rental-cars2`) does not use Supabase and does not update `notification_events`. The `read_at`-only restriction on authenticated updates does not affect it. Client notification updates still need testing with a linked client account.
+- The customer app (`_rental-cars2`) does not use Supabase and does not update `notification_events`. The `read_at`-only restriction on authenticated updates does not affect it. 
 - The last owner of an agency cannot be removed or demoted. A database trigger enforces this, and it was verified with an SQL test.
 - Authenticated users can update `notification_events` only in the `read_at` column. This restriction was verified with an SQL test.
 - Client notification updates were verified with a temporary linked client account. Logged-in clients can update only `read_at` on `notification_events`. Attempts to change other columns are blocked. The test records were removed afterward.
