@@ -31,6 +31,7 @@ import ReportsPage from './features/reports/ReportsPage'
 import SettingsPage from './features/settings/SettingsPage'
 import { RentalStoreProvider } from './features/shared/RentalStore'
 import { useRentalStore } from './features/shared/RentalStoreContext'
+import { getSupabaseClient, isSupabaseConfigured } from './backend/supabaseClient'
 
 type Language = 'fr' | 'ar' | 'en'
 
@@ -78,12 +79,67 @@ function LuxRentApp() {
   const [activePage, setActivePage] = useState('dashboard')
   const [collapsed, setCollapsed] = useState(false)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const [activeAgencyId, setActiveAgencyId] = useState('')
+  const [agencyLoading, setAgencyLoading] = useState(true)
+  const [agencyError, setAgencyError] = useState('')
   const isRtl = i18n.language === 'ar'
 
   useEffect(() => {
     document.documentElement.lang = i18n.language
     document.documentElement.dir = i18n.language === 'ar' ? 'rtl' : 'ltr'
   }, [i18n.language])
+
+  useEffect(() => {
+    let cancelled = false
+
+    const loadAgency = async () => {
+      if (!isSupabaseConfigured()) {
+        setAgencyLoading(false)
+        return
+      }
+
+      try {
+        const supabase = await getSupabaseClient()
+        const {
+          data: { user },
+          error: userError,
+        } = await supabase.auth.getUser()
+
+        if (userError) throw userError
+        if (!user) {
+          if (!cancelled) setAgencyLoading(false)
+          return
+        }
+
+        const { data, error: membershipError } = await supabase
+          .from('agency_memberships')
+          .select('agency_id')
+          .eq('user_id', user.id)
+          .order('created_at', { ascending: true })
+          .limit(1)
+          .maybeSingle()
+
+        if (membershipError) throw membershipError
+
+        if (!cancelled) {
+          setActiveAgencyId(data?.agency_id ?? '')
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setAgencyError(err instanceof Error ? err.message : 'Failed to load agency.')
+        }
+      } finally {
+        if (!cancelled) {
+          setAgencyLoading(false)
+        }
+      }
+    }
+
+    void loadAgency()
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   const changeLanguage = (language: Language) => {
     void i18n.changeLanguage(language)
@@ -191,11 +247,19 @@ function LuxRentApp() {
 
         <section className="content">
           {activePage === 'dashboard' ? (
-            <Dashboard t={t} onNavigate={setActivePage} />
+            <Dashboard t={t} onNavigate={setActivePage} agencyId={activeAgencyId} />
           ) : activePage === 'clients' ? (
             <ClientsPage t={t} />
           ) : activePage === 'vehicles' ? (
-            <VehiclesPage t={t} />
+            agencyLoading ? (
+              <p>Loading agency...</p>
+            ) : agencyError ? (
+              <p className="client-form-error" role="alert">{agencyError}</p>
+            ) : activeAgencyId ? (
+              <VehiclesPage t={t} agencyId={activeAgencyId} />
+            ) : (
+              <p className="client-form-error" role="alert">No agency membership found for this user.</p>
+            )
           ) : activePage === 'reservations' ? (
             <ReservationsPage t={t} language={i18n.language} />
           ) : activePage === 'rentals' ? (
@@ -231,11 +295,28 @@ function LuxRentApp() {
 function Dashboard({
   t,
   onNavigate,
+  agencyId,
 }: {
   t: (key: string) => string
   onNavigate: (page: string) => void
+  agencyId: string
 }) {
   const { rentals } = useRentalStore()
+  const [availableCount, setAvailableCount] = useState(0)
+  useEffect(() => {
+    if (!agencyId || !isSupabaseConfigured()) return
+    const load = async () => {
+      const supabase = await getSupabaseClient()
+      const { count } = await supabase
+        .from('vehicles')
+        .select('*', { count: 'exact', head: true })
+        .eq('agency_id', agencyId)
+        .eq('status', 'available')
+        .is('archived_at', null)
+      setAvailableCount(count ?? 0)
+    }
+    void load()
+  }, [agencyId])
   const [revenuePeriod, setRevenuePeriod] = useState<'week' | 'month' | 'quarter'>('week')
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -244,7 +325,7 @@ function Dashboard({
   }, [])
   const metrics = [
     { label: 'activeRentals', value: String(rentals.length).padStart(2, '0'), icon: KeyRound, tone: 'gold' },
-    { label: 'availableVehicles', value: '12', icon: CarFront, tone: 'green' },
+   { label: 'availableVehicles', value: String(availableCount).padStart(2, '0'), icon: CarFront, tone: 'green' },
     { label: 'returnsToday', value: String(rentals.filter((rental) => {
       const remaining = new Date(rental.returnAt).getTime() - now
       return remaining >= -86_400_000 && remaining <= 86_400_000
@@ -268,10 +349,7 @@ function Dashboard({
         <div className="date-chip"><CalendarDays size={16} /> Monday, 23 November</div>
       </div>
 
-      <div className="demo-banner">
-        <span>{t('demoTag')}</span>
-        <p>{t('demoNotice')}</p>
-      </div>
+     
 
       <h3 className="section-title">{t('todayOverview')}</h3>
       <div className="metric-grid">
