@@ -25,3 +25,8 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Electron installer and build output
+release/
+.vercel
+.env*
