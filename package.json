@@ -4,14 +4,18 @@
   "version": "1.0.6",
   "type": "module",
   "main": "electron/main.js",
-  "scripts": {
-    "dev": "concurrently \"vite --strictPort\" \"wait-on http://localhost:5173 && electron .\"",
-    "dev:web": "vite",
-    "build": "tsc -b && vite build",
-    "lint": "oxlint",
-    "preview": "vite preview",
-    "dist:win": "npm run build && electron-builder --win nsis"
-  },
+ "scripts": {
+  "dev": "concurrently \"vite --mode agency --strictPort\" \"wait-on http://localhost:5173 && electron .\"",
+  "dev:my-work": "concurrently \"vite --mode development --strictPort\" \"wait-on http://localhost:5173 && electron .\"",
+  "dev:web": "vite --mode agency",
+  "dev:web:my-work": "vite --mode development",
+  "build": "tsc -b && vite build --mode agency",
+  "build:my-work": "tsc -b && vite build --mode development",
+  "lint": "oxlint",
+  "preview": "vite preview",
+  "dist:win": "npm run build && electron-builder --win nsis",
+  "dist:win:my-work": "npm run build:my-work && electron-builder --win nsis"
+},
   "dependencies": {
     "@supabase/supabase-js": "^2.119.2",
     "electron-updater": "^6.8.11",

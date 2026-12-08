@@ -1,0 +1,13 @@
+\\Action	                         \\Command
+Open Agency Electron app     ---->	npm run dev
+Open my-work Electron app    ---->	npm run dev:my-work
+Build Agency                 ---->	npm run build
+Build my-work	             ---->  npm run build:my-work
+Build Agency Windows installer	---->    npm run dist:win
+
+
+
+\\ For Pushing
+git add .
+git commit -m "Configure separate Agency and my-work environments"
+git push repo1 phase-1-supabase-auth

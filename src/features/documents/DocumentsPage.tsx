@@ -36,10 +36,10 @@ type DocumentTemplate = (typeof templates)[number]
 type Props = { t: (key: string) => string; language: string }
 
 export default function DocumentsPage({ t, language }: Props) {
-  const [records, setRecords] = useState<DocumentRecord[]>(loadDocumentPreview)
+  const [records, setRecords] = useState<DocumentRecord[]>([])
   const [query, setQuery] = useState('')
   const [typeFilter, setTypeFilter] = useState<'all' | DocumentType>('all')
-  const [selectedId, setSelectedId] = useState<number | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
   const [isAdding, setIsAdding] = useState(false)
   const [printTemplate, setPrintTemplate] = useState<DocumentTemplate | null>(null)
   const [printError, setPrintError] = useState('')
@@ -47,9 +47,22 @@ export default function DocumentsPage({ t, language }: Props) {
   const previewFrame = useRef<HTMLIFrameElement>(null)
   const printForm = useRef<HTMLFormElement>(null)
   const [error, setError] = useState('')
+
+  // Fetch documents from Supabase
   useEffect(() => {
-    localStorage.setItem('luxrent-preview-documents', JSON.stringify(records))
-  }, [records])
+    ;(async () => {
+      try {
+        const supabase = await import("../../backend/supabaseClient").then((mod) => mod.getSupabaseClient())
+        const { data, error } = await supabase.from('documents').select('*')
+        if (error) throw error
+        setRecords(data as DocumentRecord[])
+      } catch (err) {
+        console.error('Failed to fetch documents:', err)
+        setRecords([])
+      }
+    })()
+  }, [])
+
   const selectedRecord = records.find((record) => record.id === selectedId)
   const locale = language === 'ar' ? 'ar-MA' : language === 'fr' ? 'fr-FR' : 'en-GB'
 
@@ -62,7 +75,7 @@ export default function DocumentsPage({ t, language }: Props) {
     )
   }, [query, records, t, typeFilter])
 
-  const addRecord = (event: FormEvent<HTMLFormElement>) => {
+  const addRecord = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const data = new FormData(event.currentTarget)
     const owner = String(data.get('owner') ?? '').trim()
@@ -74,11 +87,19 @@ export default function DocumentsPage({ t, language }: Props) {
       return
     }
 
-    const record = { id: Date.now(), type, owner, reference, expiresOn }
-    setRecords((current) => [record, ...current])
-    setQuery('')
-    setTypeFilter('all')
-    setSelectedId(record.id)
+    try {
+      const supabase = await import("../../backend/supabaseClient").then((mod) => mod.getSupabaseClient())
+      const { data, error } = await supabase.from('documents').insert({ type, owner, reference, expiresOn }).select().single()
+      if (error) throw error
+      
+      setRecords((current) => [data as DocumentRecord, ...current])
+      setQuery('')
+      setTypeFilter('all')
+      setSelectedId(data.id)
+    } catch (err) {
+      console.error('Failed to add document:', err)
+      setError(t('documentRecordRequired'))
+    }
     setIsAdding(false)
     setError('')
   }
@@ -328,27 +349,13 @@ export default function DocumentsPage({ t, language }: Props) {
 }
 
 function createDemoRecords(): DocumentRecord[] {
-  return [
-    { id: 1, type: 'identity', owner: 'Sarah El Amrani', reference: 'Demo client record', expiresOn: addDays(180) },
-    { id: 2, type: 'license', owner: 'Youssef Benali', reference: 'Demo client record', expiresOn: addDays(8) },
-    { id: 3, type: 'insurance', owner: 'BMW X3', reference: 'Demo vehicle record', expiresOn: addDays(12) },
-    { id: 4, type: 'inspection', owner: 'Dacia Duster', reference: 'Demo vehicle record', expiresOn: addDays(-10) },
-    { id: 5, type: 'contract', owner: 'Nadia Karim · Range Rover Evoque', reference: 'Demo rental record', expiresOn: '' },
-    { id: 6, type: 'receipt', owner: 'Omar Haddad · Dacia Duster', reference: 'Demo rental record', expiresOn: '' },
-  ]
+  // Demo records kept for reference but not used when Supabase is configured
+  return []
 }
 
 function loadDocumentPreview(): DocumentRecord[] {
-  try {
-    const stored = localStorage.getItem('luxrent-preview-documents')
-    if (stored) {
-      const parsed = JSON.parse(stored)
-      if (Array.isArray(parsed)) return parsed as DocumentRecord[]
-    }
-  } catch {
-    // Keep labeled demo records if browser storage is unavailable or invalid.
-  }
-  return createDemoRecords()
+  // Supabase fetch is now handled via useEffect in the component
+  return []
 }
 
 function buildDocumentPreview(template: DocumentTemplate, t: (key: string) => string, values: Record<string, string>) {

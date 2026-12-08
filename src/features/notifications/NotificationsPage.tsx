@@ -1,17 +1,27 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Bell, Check, Clock3, Mail, MessageCircle, Search, ShieldAlert } from 'lucide-react'
-import { getRentalOutstanding } from '../rentals/rentalFinance'
-import { useRentalStore } from '../shared/RentalStoreContext'
+import { listNotificationEvents } from '../../backend/notificationsService'
 
 type Props = { t: (key: string) => string; language: string; onNavigate: (page: string) => void }
-type NotificationKind = 'overdue' | 'dueSoon' | 'balance'
+type NotificationKind = 'overdue' | 'dueSoon' | 'balance' | 'payment_due' | 'document_expiry'
 
 export default function NotificationsPage({ t, language, onNavigate }: Props) {
-  const { rentals } = useRentalStore()
+  const [agencyId] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<'all' | 'unread'>('all')
   const [readIds, setReadIds] = useState<string[]>(loadReadNotifications)
-  const [now, setNow] = useState(() => Date.now())
+  const [_now, setNow] = useState(() => Date.now())
+  const [notificationsFromSupabase, setNotificationsFromSupabase] = useState<
+    Array<{
+      id: string
+      kind: NotificationKind
+      rentalId: number
+      client: string
+      vehicle: string
+      detail: string
+      date: string
+    }>
+  >([])
   const locale = language === 'ar' ? 'ar-MA' : language === 'fr' ? 'fr-FR' : 'en-GB'
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 60_000)
@@ -20,22 +30,32 @@ export default function NotificationsPage({ t, language, onNavigate }: Props) {
   useEffect(() => {
     localStorage.setItem('luxrent-preview-read-notifications', JSON.stringify(readIds))
   }, [readIds])
-  const notifications = useMemo(() => {
-    return rentals.flatMap((rental) => {
-      const timeLeft = new Date(rental.returnAt).getTime() - now
-      const items: { id: string; kind: NotificationKind; rentalId: number; client: string; vehicle: string; detail: string; date: string }[] = []
-      if (timeLeft < 0) {
-        items.push({ id: `overdue-${rental.id}`, kind: 'overdue', rentalId: rental.id, client: rental.client, vehicle: rental.vehicle, detail: t('notificationOverdueDetail'), date: rental.returnAt })
-      } else if (timeLeft <= 6 * 3_600_000) {
-        items.push({ id: `due-${rental.id}`, kind: 'dueSoon', rentalId: rental.id, client: rental.client, vehicle: rental.vehicle, detail: t('notificationDueDetail'), date: rental.returnAt })
+
+  // Fetch notifications from Supabase when agencyId changes
+  useEffect(() => {
+    if (!agencyId) return
+    ;(async () => {
+      try {
+        const events = await listNotificationEvents(agencyId)
+        // Transform Supabase events to match the UI format
+        const transformed = events.map((event: any) => ({
+          id: event.id,
+          kind: event.event_type as NotificationKind,
+          rentalId: event.booking_id ? Number(event.booking_id.split('-')[1] || parseInt(event.id.slice(-4))) : parseInt(event.id.slice(-4)),
+          client: event.clients?.full_name || 'Unknown',
+          vehicle: event.fleet_bookings?.vehicles?.registration_number || 'Unknown vehicle',
+          detail: event.event_type,
+          date: event.created_at,
+        }))
+        setNotificationsFromSupabase(transformed)
+      } catch (error) {
+        console.error('Failed to fetch notifications:', error)
+        setNotificationsFromSupabase([])
       }
-      const outstanding = getRentalOutstanding(rental)
-      if (outstanding > 0) {
-        items.push({ id: `balance-${rental.id}`, kind: 'balance', rentalId: rental.id, client: rental.client, vehicle: rental.vehicle, detail: `${new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(outstanding)} MAD`, date: rental.startAt })
-      }
-      return items
-    }).sort((first, second) => first.date.localeCompare(second.date))
-  }, [locale, now, rentals, t])
+    })()
+  }, [agencyId])
+
+  const notifications = notificationsFromSupabase.length > 0 ? notificationsFromSupabase : []
   const normalizedQuery = query.trim().toLocaleLowerCase()
   const filtered = notifications.filter((notification) =>
     (filter === 'all' || !readIds.includes(notification.id)) &&
