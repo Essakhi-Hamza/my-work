@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { FileText, Plus, Search, ShieldAlert, Trash2, Upload, X } from 'lucide-react'
+import { useBackendAuth } from '../../backend/authContext'
 
 type DocumentType =
   | 'identity'
@@ -13,6 +14,7 @@ type DocumentType =
 
 type DocumentRecord = {
   id: number
+  agency_id: string
   type: DocumentType
   owner: string
   reference: string
@@ -36,6 +38,8 @@ type DocumentTemplate = (typeof templates)[number]
 type Props = { t: (key: string) => string; language: string }
 
 export default function DocumentsPage({ t, language }: Props) {
+  const auth = useBackendAuth()
+  const agencyId = auth.agencyId
   const [records, setRecords] = useState<DocumentRecord[]>([])
   const [query, setQuery] = useState('')
   const [typeFilter, setTypeFilter] = useState<'all' | DocumentType>('all')
@@ -48,12 +52,17 @@ export default function DocumentsPage({ t, language }: Props) {
   const printForm = useRef<HTMLFormElement>(null)
   const [error, setError] = useState('')
 
-  // Fetch documents from Supabase
+  // Fetch documents from Supabase, scoped to the current agency
   useEffect(() => {
+    if (!agencyId) return
     ;(async () => {
       try {
         const supabase = await import("../../backend/supabaseClient").then((mod) => mod.getSupabaseClient())
-        const { data, error } = await supabase.from('documents').select('*')
+        const { data, error } = await supabase
+          .from('documents')
+          .select('*')
+          .eq('agency_id', agencyId)
+          .order('created_at', { ascending: false })
         if (error) throw error
         setRecords(data as DocumentRecord[])
       } catch (err) {
@@ -61,7 +70,7 @@ export default function DocumentsPage({ t, language }: Props) {
         setRecords([])
       }
     })()
-  }, [])
+  }, [agencyId])
 
   const selectedRecord = records.find((record) => record.id === selectedId)
   const locale = language === 'ar' ? 'ar-MA' : language === 'fr' ? 'fr-FR' : 'en-GB'
@@ -89,7 +98,7 @@ export default function DocumentsPage({ t, language }: Props) {
 
     try {
       const supabase = await import("../../backend/supabaseClient").then((mod) => mod.getSupabaseClient())
-      const { data, error } = await supabase.from('documents').insert({ type, owner, reference, expiresOn }).select().single()
+      const { data, error } = await supabase.from('documents').insert({ agency_id, type, owner, reference, expiresOn }).select().single()
       if (error) throw error
       
       setRecords((current) => [data as DocumentRecord, ...current])
@@ -109,15 +118,40 @@ export default function DocumentsPage({ t, language }: Props) {
     return new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }).format(new Date(`${date}T12:00:00`))
   }
 
-  const deleteSelectedRecord = () => {
-    if (!selectedRecord) return
-    if (!window.confirm(t('deleteDocumentConfirm'))) return
+  const deleteSelectedRecord = async () => {
+    if (!selectedRecord || !agencyId) return
+    if (!window.confirm(t('deleteDocument'))) return
+    try {
+      const supabase = await import("../../backend/supabaseClient").then((mod) => mod.getSupabaseClient())
+      const { error } = await supabase
+        .from('documents')
+        .delete()
+        .eq('id', selectedRecord.id)
+        .eq('agency_id', agencyId)
+      if (error) throw error
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('documentRecordRequired'))
+      return
+    }
     setRecords((current) => current.filter((record) => record.id !== selectedRecord.id))
     setSelectedId(null)
   }
 
-  const deleteRecord = (recordId: number) => {
+  const deleteRecord = async (recordId: number) => {
+    if (!agencyId) return
     if (!window.confirm(t('deleteDocumentConfirm'))) return
+    try {
+      const supabase = await import("../../backend/supabaseClient").then((mod) => mod.getSupabaseClient())
+      const { error } = await supabase
+        .from('documents')
+        .delete()
+        .eq('id', recordId)
+        .eq('agency_id', agencyId)
+      if (error) throw error
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('documentRecordRequired'))
+      return
+    }
     setRecords((current) => current.filter((record) => record.id !== recordId))
   }
 
@@ -145,8 +179,8 @@ export default function DocumentsPage({ t, language }: Props) {
     setPrintError('')
   }
 
-  const saveTemplateRecord = () => {
-    if (!printTemplate || !printForm.current) return
+  const saveTemplateRecord = async () => {
+    if (!printTemplate || !printForm.current || !agencyId) return
     const data = new FormData(printForm.current)
     const client = String(data.get('client') ?? '').trim()
     const vehicle = String(data.get('vehicle') ?? '').trim()
@@ -156,14 +190,19 @@ export default function DocumentsPage({ t, language }: Props) {
       return
     }
     const owner = vehicle ? `${client} · ${vehicle}` : client
-    const record: DocumentRecord = {
-      id: Date.now(),
-      type: printTemplate,
-      owner,
-      reference,
-      expiresOn: String(data.get('expiryDate') ?? ''),
+    try {
+      const supabase = await import("../../backend/supabaseClient").then((mod) => mod.getSupabaseClient())
+      const { data: inserted, error } = await supabase
+        .from('documents')
+        .insert({ agency_id: agencyId, type: printTemplate, owner, reference, expiresOn: String(data.get('expiryDate') ?? '') })
+        .select()
+        .single()
+      if (error) throw error
+      setRecords((current) => [inserted as DocumentRecord, ...current])
+    } catch (err) {
+      setPrintError(err instanceof Error ? err.message : t('documentPrintRequired'))
+      return
     }
-    setRecords((current) => [record, ...current])
     setTypeFilter('all')
     setQuery('')
     setPrintTemplate(null)
@@ -183,11 +222,6 @@ export default function DocumentsPage({ t, language }: Props) {
             <Plus size={18} />{t('addDocumentRecord')}
           </button>
         )}
-      </div>
-
-      <div className="clients-demo-notice">
-        <ShieldAlert size={18} />
-        <div><strong>{t('demoTag')}</strong><span>{t('documentsDemoNotice')}</span></div>
       </div>
 
       <section className="panel document-templates">
@@ -348,16 +382,6 @@ export default function DocumentsPage({ t, language }: Props) {
   )
 }
 
-function createDemoRecords(): DocumentRecord[] {
-  // Demo records kept for reference but not used when Supabase is configured
-  return []
-}
-
-function loadDocumentPreview(): DocumentRecord[] {
-  // Supabase fetch is now handled via useEffect in the component
-  return []
-}
-
 function buildDocumentPreview(template: DocumentTemplate, t: (key: string) => string, values: Record<string, string>) {
   const title = t(`documentTemplate_${template}`)
   const today = new Intl.DateTimeFormat(document.documentElement.lang || 'fr', { dateStyle: 'long' }).format(new Date())
@@ -368,7 +392,7 @@ function buildDocumentPreview(template: DocumentTemplate, t: (key: string) => st
       : template === 'returnInspection'
         ? `<div class="field"><strong>${escapeDocumentHtml(t('printMileage'))}</strong><br>${escapeDocumentHtml(values.mileage || '0')} km</div><div class="field"><strong>${escapeDocumentHtml(t('printFuel'))}</strong><br>${escapeDocumentHtml(values.fuel || '0')}%</div><div class="field"><strong>${escapeDocumentHtml(t('printDamages'))}</strong><br>${escapeDocumentHtml(values.damages || '—')}</div><div class="field"><strong>${escapeDocumentHtml(t('returnDateTime'))}</strong><br>${escapeDocumentHtml(formatPrintDate(values.returnDate, document.documentElement.lang))}</div>`
         : `<div class="field"><strong>${escapeDocumentHtml(t('documentType'))}</strong><br>${escapeDocumentHtml(t(`documentType_${template}`))}</div><div class="field"><strong>${escapeDocumentHtml(t('documentStatus'))}</strong><br>${escapeDocumentHtml(t('demoTag'))}</div>`
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeDocumentHtml(title)}</title><style>body{font-family:Arial,sans-serif;color:#25282b;margin:0;padding:36px}.letterhead{display:flex;justify-content:space-between;border-bottom:2px solid #c2a36a;padding-bottom:18px}.brand{font-family:Georgia,serif;font-size:26px}.tag{color:#786849;font-size:11px;letter-spacing:2px}.content{margin-top:28px}.demo{border:1px solid #eadfc9;background:#fbf7ef;color:#786849;padding:10px;margin:18px 0;font-size:12px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.field{border-bottom:1px solid #ddd;padding:10px 0}.signatures{display:grid;grid-template-columns:1fr 1fr;gap:40px;margin-top:50px}.signature{border-top:1px solid #777;padding-top:8px}@media print{.demo{background:#fff}}</style></head><body><div class="letterhead"><div><div class="brand">LuxRent</div><div class="tag">RENTAL MANAGEMENT</div></div><div>${escapeDocumentHtml(today)}</div></div><div class="content"><h1>${escapeDocumentHtml(title)}</h1><div class="demo">DEMO PREVIEW — Not an operational or signed document.</div><div class="grid"><div class="field"><strong>${escapeDocumentHtml(t('printClient'))}</strong><br>${escapeDocumentHtml(values.client)}</div><div class="field"><strong>${escapeDocumentHtml(t('printVehicle'))}</strong><br>${escapeDocumentHtml(values.vehicle)}</div><div class="field"><strong>${escapeDocumentHtml(t('documentReference'))}</strong><br>${escapeDocumentHtml(values.reference)}</div>${detailRows}</div><div class="signatures"><div class="signature">${escapeDocumentHtml(t('agency'))}</div><div class="signature">${escapeDocumentHtml(t('printClient'))}</div></div></div></body></html>`
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeDocumentHtml(title)}</title><style>body{font-family:Arial,sans-serif;color:#25282b;margin:0;padding:36px}.letterhead{display:flex;justify-content:space-between;border-bottom:2px solid #c2a36a;padding-bottom:18px}.brand{font-family:Georgia,serif;font-size:26px}.tag{color:#786849;font-size:11px;letter-spacing:2px}.content{margin-top:28px}.demo{border:1px solid #eadfc9;background:#fbf7ef;color:#786849;padding:10px;margin:18px 0;font-size:12px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.field{border-bottom:1px solid #ddd;padding:10px 0}.signatures{display:grid;grid-template-columns:1fr 1fr;gap:40px;margin-top:50px}.signature{border-top:1px solid #777;padding-top:8px}@media print{.demo{background:#fff}}</style></head><body><div class="letterhead"><div><div class="brand">LuxRent</div><div class="tag">RENTAL MANAGEMENT</div></div><div>${escapeDocumentHtml(today)}</div></div><div class="content"><h1>${escapeDocumentHtml(title)}</h1><div class="demo">Preview — Document record saved to Supabase.</div><div class="grid"><div class="field"><strong>${escapeDocumentHtml(t('printClient'))}</strong><br>${escapeDocumentHtml(values.client)}</div><div class="field"><strong>${escapeDocumentHtml(t('printVehicle'))}</strong><br>${escapeDocumentHtml(values.vehicle)}</div><div class="field"><strong>${escapeDocumentHtml(t('documentReference'))}</strong><br>${escapeDocumentHtml(values.reference)}</div>${detailRows}</div><div class="signatures"><div class="signature">${escapeDocumentHtml(t('agency'))}</div><div class="signature">${escapeDocumentHtml(t('printClient'))}</div></div></div></body></html>`
 }
 
 function escapeDocumentHtml(value: string) {

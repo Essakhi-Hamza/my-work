@@ -16,20 +16,41 @@ export default function SettingsPage({ t, language, onLanguageChange }: Props) {
   const environmentConfigured = isSupabaseConfigured()
   const authenticated = auth.status === 'ready'
   const [signOutError, setSignOutError] = useState('')
-  const [addEmployee, setAddEmployee] = useState(false)
-  const [employee, setEmployee] = useState({
-    fullName: '',
-    email: '',
-    phone: '',
-    role: 'employee' as 'owner' | 'manager' | 'employee',
-    hireDate: new Date(),
-    status: 'active' as 'active' | 'inactive',
-    password: ''
-  })
-  useEffect(() => {
-    const locale = language === 'ar' ? 'ar-MA' : language === 'fr' ? 'fr-FR' : 'en-GB'
-    const formatDate = (d: Date) => d.toLocaleDateString(locale)
-    return
-  }, [])
-  
+
+  const handleSignOut = async () => {
+    setSignOutError('')
+    try {
+      await auth.signOut()
+    } catch (cause) {
+      setSignOutError(cause instanceof Error ? cause.message : String(cause))
+    }
+  }
+
+  return (
+    <div className="settings-page">
+      <div className="settings-heading">
+        <div>
+          <p className="section-kicker">LUXRENT</p>
+          <h2>{t('settings')}</h2>
+          <p>{t('settingsSubtitle')}</p>
+        </div>
+      </div>
+
+      <section className="panel settings-status-panel">
+        <div className="panel-heading">
+          <div><h3>{t('connectionStatus')}</h3><p>{t('supabaseStatus')}</p></div>
+        </div>
+        <div className="settings-status-row">
+          <span>{t('supabaseConfigured')}</span>
+          <span className={environmentConfigured ? 'settings-status-ok' : 'settings-status-bad'}>{environmentConfigured ? t('connected') : t('notConfigured')}</span>
+        </div>
+        <div className="settings-status-row">
+          <span>{t('authStatus')}</span>
+          <span className={authenticated ? 'settings-status-ok' : 'settings-status-bad'}>{authenticated ? t('settingsAuthActive') : t('settingsAuthSignedOut')}</span>
+        </div>
+        {signOutError && <p className="client-form-error" role="alert">{signOutError}</p>}
+        <button type="button" className="clients-primary-button" onClick={handleSignOut} disabled={!authenticated}>{t('authSignOut')}</button>
+      </section>
+    </div>
+  )
 }

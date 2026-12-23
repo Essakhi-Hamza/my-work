@@ -11,7 +11,18 @@ export function AuthGate({ children }: PropsWithChildren) {
     document.documentElement.dir = i18n.language === 'ar' ? 'rtl' : 'ltr'
   }, [i18n.language])
 
-  if (auth.status === 'preview' || auth.status === 'ready') return children
+  if (auth.status === 'ready') return children
+  if (auth.status === 'preview') {
+    return (
+      <main className="auth-page">
+        <section className="auth-card">
+          <BrandMark />
+          <h1>{t('authNotConfigured')}</h1>
+          <p className="auth-description">{t('authConfigureSupabase')}</p>
+        </section>
+      </main>
+    )
+  }
   if (auth.status === 'loading' || auth.status === 'checkingAgency') {
     return <main className="auth-page"><div className="auth-card" role="status">{t('authLoading')}</div></main>
   }

@@ -1,15 +1,17 @@
 import { useEffect, useState } from 'react'
 import { Bell, Check, Clock3, Mail, MessageCircle, Search, ShieldAlert } from 'lucide-react'
-import { listNotificationEvents } from '../../backend/notificationsService'
+import { useBackendAuth } from '../../backend/authContext'
+import { listNotificationEvents, markNotificationRead, markAllNotificationEventsRead } from '../../backend/notificationsService'
 
 type Props = { t: (key: string) => string; language: string; onNavigate: (page: string) => void }
 type NotificationKind = 'overdue' | 'dueSoon' | 'balance' | 'payment_due' | 'document_expiry'
 
 export default function NotificationsPage({ t, language, onNavigate }: Props) {
-  const [agencyId] = useState<string | null>(null)
+  const auth = useBackendAuth()
+  const agencyId = auth.agencyId
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<'all' | 'unread'>('all')
-  const [readIds, setReadIds] = useState<string[]>(loadReadNotifications)
+  const [readIds, setReadIds] = useState<string[]>([])
   const [_now, setNow] = useState(() => Date.now())
   const [notificationsFromSupabase, setNotificationsFromSupabase] = useState<
     Array<{
@@ -27,9 +29,20 @@ export default function NotificationsPage({ t, language, onNavigate }: Props) {
     const timer = window.setInterval(() => setNow(Date.now()), 60_000)
     return () => window.clearInterval(timer)
   }, [])
+
+  // Track read notification IDs in Supabase when agency is available
   useEffect(() => {
-    localStorage.setItem('luxrent-preview-read-notifications', JSON.stringify(readIds))
-  }, [readIds])
+    if (!agencyId || readIds.length === 0) return
+    void (async () => {
+      for (const id of readIds) {
+        try {
+          await markNotificationRead(id, agencyId)
+        } catch {
+          // Ignore individual read failures
+        }
+      }
+    })()
+  }, [agencyId, readIds])
 
   // Fetch notifications from Supabase when agencyId changes
   useEffect(() => {
@@ -63,8 +76,27 @@ export default function NotificationsPage({ t, language, onNavigate }: Props) {
       .some((value) => value.toLocaleLowerCase().includes(normalizedQuery))),
   )
 
-  const markRead = (id: string) => setReadIds((current) => current.includes(id) ? current : [...current, id])
-  const markAllRead = () => setReadIds((current) => [...new Set([...current, ...notifications.map((item) => item.id)])])
+  const markRead = async (id: string) => {
+    setReadIds((current) => current.includes(id) ? current : [...current, id])
+    if (agencyId) {
+      try {
+        await markNotificationRead(id, agencyId)
+      } catch {
+        // Ignore read failures
+      }
+    }
+  }
+  const markAllRead = async () => {
+    const next = [...new Set([...readIds, ...notifications.map((item) => item.id)])]
+    setReadIds(next)
+    if (agencyId) {
+      try {
+        await markAllNotificationEventsRead(agencyId)
+      } catch {
+        // Ignore read failures
+      }
+    }
+  }
   const formatDate = (value: string) => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
   const unreadCount = notifications.filter((item) => !readIds.includes(item.id)).length
 
@@ -127,15 +159,4 @@ export default function NotificationsPage({ t, language, onNavigate }: Props) {
   )
 }
 
-function loadReadNotifications(): string[] {
-  try {
-    const stored = localStorage.getItem('luxrent-preview-read-notifications')
-    if (stored) {
-      const parsed = JSON.parse(stored)
-      if (Array.isArray(parsed)) return parsed.filter((id): id is string => typeof id === 'string')
-    }
-  } catch {
-    // Keep notifications unread if browser storage is unavailable or invalid.
-  }
-  return []
-}
+
