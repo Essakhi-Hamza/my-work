@@ -1,7 +1,7 @@
 {
   "name": "desktop-app",
   "private": true,
-  "version": "1.0.7",
+  "version": "1.0.8",
   "type": "module",
   "main": "electron/main.js",
   "scripts": {
@@ -13,8 +13,8 @@
     "build:my-work": "tsc -b && vite build --mode development",
     "lint": "oxlint",
     "preview": "vite preview",
-    "dist:win": "npm run build && electron-builder --win nsis",
-    "dist:win:my-work": "npm run build:my-work && electron-builder --win nsis"
+    "dist:win": "npm run build && node scripts/patch-electron-builder-windows.js && electron-builder --win nsis",
+    "dist:win:my-work": "npm run build:my-work && node scripts/patch-electron-builder-windows.js && electron-builder --win nsis"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.119.2",

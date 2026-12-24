@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { FileText, Plus, Search, ShieldAlert, Trash2, Upload, X } from 'lucide-react'
 import { useBackendAuth } from '../../backend/authContext'
+import { getSupabaseClient } from '../../backend/supabaseClient'
 
 type DocumentType =
   | 'identity'
@@ -43,7 +44,7 @@ export default function DocumentsPage({ t, language }: Props) {
   const [records, setRecords] = useState<DocumentRecord[]>([])
   const [query, setQuery] = useState('')
   const [typeFilter, setTypeFilter] = useState<'all' | DocumentType>('all')
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [selectedId, setSelectedId] = useState<number | null>(null)
   const [isAdding, setIsAdding] = useState(false)
   const [printTemplate, setPrintTemplate] = useState<DocumentTemplate | null>(null)
   const [printError, setPrintError] = useState('')
@@ -57,7 +58,7 @@ export default function DocumentsPage({ t, language }: Props) {
     if (!agencyId) return
     ;(async () => {
       try {
-        const supabase = await import("../../backend/supabaseClient").then((mod) => mod.getSupabaseClient())
+        const supabase = await getSupabaseClient()
         const { data, error } = await supabase
           .from('documents')
           .select('*')
@@ -97,8 +98,8 @@ export default function DocumentsPage({ t, language }: Props) {
     }
 
     try {
-      const supabase = await import("../../backend/supabaseClient").then((mod) => mod.getSupabaseClient())
-      const { data, error } = await supabase.from('documents').insert({ agency_id, type, owner, reference, expiresOn }).select().single()
+      const supabase = await getSupabaseClient()
+      const { data, error } = await supabase.from('documents').insert({ agency_id: agencyId, type, owner, reference, expiresOn }).select().single()
       if (error) throw error
       
       setRecords((current) => [data as DocumentRecord, ...current])
@@ -122,7 +123,7 @@ export default function DocumentsPage({ t, language }: Props) {
     if (!selectedRecord || !agencyId) return
     if (!window.confirm(t('deleteDocument'))) return
     try {
-      const supabase = await import("../../backend/supabaseClient").then((mod) => mod.getSupabaseClient())
+      const supabase = await getSupabaseClient()
       const { error } = await supabase
         .from('documents')
         .delete()
@@ -141,7 +142,7 @@ export default function DocumentsPage({ t, language }: Props) {
     if (!agencyId) return
     if (!window.confirm(t('deleteDocumentConfirm'))) return
     try {
-      const supabase = await import("../../backend/supabaseClient").then((mod) => mod.getSupabaseClient())
+      const supabase = await getSupabaseClient()
       const { error } = await supabase
         .from('documents')
         .delete()
@@ -191,7 +192,7 @@ export default function DocumentsPage({ t, language }: Props) {
     }
     const owner = vehicle ? `${client} · ${vehicle}` : client
     try {
-      const supabase = await import("../../backend/supabaseClient").then((mod) => mod.getSupabaseClient())
+      const supabase = await getSupabaseClient()
       const { data: inserted, error } = await supabase
         .from('documents')
         .insert({ agency_id: agencyId, type: printTemplate, owner, reference, expiresOn: String(data.get('expiryDate') ?? '') })
@@ -412,12 +413,6 @@ function formatPrintDate(value: string | undefined, language: string) {
     dateStyle: 'medium',
     timeStyle: value.includes('T') ? 'short' : undefined,
   }).format(date)
-}
-
-function addDays(days: number) {
-  const date = new Date()
-  date.setDate(date.getDate() + days)
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 }
 
 function getExpiryStatus(expiresOn: string): 'expired' | 'soon' | 'current' | null {

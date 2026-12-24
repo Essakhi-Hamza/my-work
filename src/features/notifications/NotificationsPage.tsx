@@ -12,7 +12,7 @@ export default function NotificationsPage({ t, language, onNavigate }: Props) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<'all' | 'unread'>('all')
   const [readIds, setReadIds] = useState<string[]>([])
-  const [_now, setNow] = useState(() => Date.now())
+  const [, setNow] = useState(() => Date.now())
   const [notificationsFromSupabase, setNotificationsFromSupabase] = useState<
     Array<{
       id: string
@@ -51,7 +51,7 @@ export default function NotificationsPage({ t, language, onNavigate }: Props) {
       try {
         const events = await listNotificationEvents(agencyId)
         // Transform Supabase events to match the UI format
-        const transformed = events.map((event: any) => ({
+        const transformed = events.map((event) => ({
           id: event.id,
           kind: event.event_type as NotificationKind,
           rentalId: event.booking_id ? Number(event.booking_id.split('-')[1] || parseInt(event.id.slice(-4))) : parseInt(event.id.slice(-4)),
