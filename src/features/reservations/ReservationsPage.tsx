@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import {
   CalendarDays,
   CarFront,
@@ -7,58 +7,128 @@ import {
   Clock3,
   Plus,
   Search,
-  ShieldAlert,
   X,
 } from 'lucide-react'
-import { useRentalStore } from '../shared/RentalStoreContext'
-import type { Rental } from '../rentals/rentalTypes'
+import { useBackendAuth } from '../../backend/authContext'
+import { getSupabaseClient } from '../../backend/supabaseClient'
+import { listClients } from '../../backend/clientsService'
 
-type BookingStatus = 'confirmed' | 'pending' | 'active' | 'maintenance' | 'cancelled'
+type BookingStatus = 'confirmed' | 'pending' | 'active' | 'maintenance' | 'cancelled' | 'completed'
 type Booking = {
-  id: number
-  vehicleId: number
+  id: string
+  vehicleId: string
   vehicle: string
   client: string
   start: string
   end: string
   status: BookingStatus
-  price: number
+  total: number
   deposit: number
-  paid: number
 }
-
-const demoVehicles = [
-  { id: 1, name: 'Mercedes-Benz C-Class', plate: '12345-A-6' },
-  { id: 2, name: 'Volkswagen Tiguan', plate: '67890-B-6' },
-  { id: 3, name: 'Range Rover Evoque', plate: '24680-C-6' },
-  { id: 4, name: 'Dacia Duster', plate: '13579-D-6' },
-]
+type BookingRow = {
+  id: string
+  vehicle_id: string
+  client_id: string | null
+  status: BookingStatus | 'completed'
+  starts_at: string
+  ends_at: string
+  total_amount: number | string
+  deposit_amount: number | string
+}
+type CalendarVehicle = { id: string; name: string; plate: string }
+type ClientOption = { id: string; name: string }
 
 type Props = { t: (key: string) => string; language: string }
 
 export default function ReservationsPage({ t, language }: Props) {
-  const { addRental } = useRentalStore()
+  const auth = useBackendAuth()
+  const agencyId = auth.agencyId
   const [weekStart, setWeekStart] = useState(() => startOfWeek(new Date()))
-  const [bookings, setBookings] = useState<Booking[]>(loadBookingPreview)
+  const [rows, setRows] = useState<BookingRow[]>([])
+  const [calendarVehicles, setCalendarVehicles] = useState<CalendarVehicle[]>([])
+  const [clientOptions, setClientOptions] = useState<ClientOption[]>([])
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [pageError, setPageError] = useState('')
   const [query, setQuery] = useState('')
   const [vehicleFilter, setVehicleFilter] = useState('all')
   const [statusFilter, setStatusFilter] = useState<'all' | BookingStatus>('all')
   const [isAdding, setIsAdding] = useState(false)
-  const [selectedId, setSelectedId] = useState<number | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
   const [mode, setMode] = useState<'reservation' | 'rental'>('reservation')
-  const [formVehicleId, setFormVehicleId] = useState('1')
+  const [formVehicleId, setFormVehicleId] = useState('')
   const [formStart, setFormStart] = useState(() => toLocalInput(addDays(new Date(), 1)))
   const [formEnd, setFormEnd] = useState(() => toLocalInput(addDays(new Date(), 2)))
   const [reservationStatus, setReservationStatus] = useState<'confirmed' | 'pending'>('confirmed')
   const [formError, setFormError] = useState('')
-  const [calendarVehicles] = useState(loadReservationVehicles)
+
+  const loadAll = useCallback(async () => {
+    if (!agencyId) {
+      setLoading(false)
+      return
+    }
+    setPageError('')
+    try {
+      const supabase = await getSupabaseClient()
+      const [vehiclesResult, bookingsResult, clientRows] = await Promise.all([
+        supabase
+          .from('vehicles')
+          .select('id, brand, model, registration_number')
+          .eq('agency_id', agencyId)
+          .is('archived_at', null)
+          .order('brand'),
+        supabase
+          .from('fleet_bookings')
+          .select('id, vehicle_id, client_id, status, starts_at, ends_at, total_amount, deposit_amount')
+          .eq('agency_id', agencyId),
+        listClients(agencyId),
+      ])
+      if (vehiclesResult.error) throw new Error(vehiclesResult.error.message)
+      if (bookingsResult.error) throw new Error(bookingsResult.error.message)
+
+      const vehicleRows = (vehiclesResult.data ?? []) as {
+        id: string
+        brand: string
+        model: string
+        registration_number: string
+      }[]
+      setCalendarVehicles(
+        vehicleRows.map((v) => ({ id: v.id, name: `${v.brand} ${v.model}`, plate: v.registration_number }))
+      )
+      setRows((bookingsResult.data ?? []) as BookingRow[])
+      setClientOptions(clientRows.map((c) => ({ id: c.id, name: c.full_name })))
+    } catch (cause) {
+      setPageError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setLoading(false)
+    }
+  }, [agencyId])
+
   useEffect(() => {
-    localStorage.setItem('luxrent-preview-bookings', JSON.stringify(bookings))
-  }, [bookings])
+    void loadAll()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agencyId])
+
+  const bookings = useMemo<Booking[]>(() => {
+    const vehicleNames = new Map(calendarVehicles.map((v) => [v.id, v.name]))
+    const clientNames = new Map(clientOptions.map((c) => [c.id, c.name]))
+    return rows.map((row) => ({
+      id: row.id,
+      vehicleId: row.vehicle_id,
+      vehicle: vehicleNames.get(row.vehicle_id) ?? '—',
+      client: row.client_id ? clientNames.get(row.client_id) ?? '—' : 'Maintenance',
+      start: toLocalInput(new Date(row.starts_at)),
+      end: toLocalInput(new Date(row.ends_at)),
+      status: row.status,
+      total: Number(row.total_amount),
+      deposit: Number(row.deposit_amount),
+    }))
+  }, [rows, calendarVehicles, clientOptions])
+
   const days = useMemo(() => Array.from({ length: 7 }, (_, index) => addDays(weekStart, index)), [weekStart])
   const selectedBooking = bookings.find((booking) => booking.id === selectedId)
   const filteredVehicles = calendarVehicles.filter((vehicle) => {
-    const matchesVehicle = vehicleFilter === 'all' || String(vehicle.id) === vehicleFilter
+    const matchesVehicle = vehicleFilter === 'all' || vehicle.id === vehicleFilter
     const matchesQuery = !query || `${vehicle.name} ${vehicle.plate}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
     return matchesVehicle && matchesQuery
   })
@@ -72,70 +142,79 @@ export default function ReservationsPage({ t, language }: Props) {
     setFormEnd(toLocalInput(addDays(new Date(), 2)))
   }
 
-  const saveBooking = (event: FormEvent<HTMLFormElement>) => {
+  const saveBooking = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     setFormError('')
+    if (!agencyId) {
+      setFormError('No agency is linked to this account.')
+      return
+    }
     const data = new FormData(event.currentTarget)
-    const vehicle = calendarVehicles.find((item) => item.id === Number(data.get('vehicleId')))
-    const client = String(data.get('client') ?? '').trim()
+    const vehicleId = String(data.get('vehicleId') ?? '')
+    const clientId = String(data.get('clientId') ?? '')
     const start = String(data.get('start') ?? '')
     const end = String(data.get('end') ?? '')
     const price = Number(data.get('price'))
     const deposit = Number(data.get('deposit') || 0)
-    const paid = Number(data.get('paid') || 0)
     const status: BookingStatus = mode === 'rental' ? 'active' : reservationStatus
 
-    if (!vehicle || !client || !start || !end || new Date(start) >= new Date(end) || price <= 0 || deposit < 0 || paid < 0) {
+    if (!vehicleId || !clientId || !start || !end || new Date(start) >= new Date(end) || !(price > 0) || deposit < 0) {
       setFormError(t('bookingInvalidFields'))
       return
     }
-
-    if (status !== 'pending' && hasConflict(bookings, vehicle.id, start, end)) {
+    if (status !== 'pending' && hasConflict(bookings, vehicleId, start, end)) {
       setFormError(t('bookingConflict'))
       return
     }
 
-    const newBooking: Booking = {
-      id: Date.now(),
-      vehicleId: vehicle.id,
-      vehicle: vehicle.name,
-      client,
-      start,
-      end,
-      status,
-      price,
-      deposit,
-      paid,
-    }
-    setBookings((current) => [...current, newBooking])
-    if (mode === 'rental') {
-      const startMs = new Date(start).getTime()
-      const endMs = new Date(end).getTime()
-      const days = Math.max(1, Math.ceil((endMs - startMs) / 86_400_000))
-      const rental: Rental = {
-        id: newBooking.id,
-        client,
-        phone: '',
-        vehicle: vehicle.name,
-        vehicleId: vehicle.id,
-        plate: vehicle.plate,
-        startAt: new Date(start).toISOString(),
-        returnAt: new Date(end).toISOString(),
-        dailyPrice: price,
-        rentalTotal: price * days,
-        deposit,
-        payments: paid > 0 ? [{ id: Date.now() + 1, amount: paid, method: 'cash', kind: 'rental', date: new Date().toISOString() }] : [],
-        destination: '',
-        destinationStatus: 'inside',
-        mileage: 0,
-        fuel: 100,
-        additionalCharges: 0,
-        extensionCharges: 0,
-        status: 'normal',
+    const dayCount = Math.max(1, Math.ceil((new Date(end).getTime() - new Date(start).getTime()) / 86_400_000))
+    setSaving(true)
+    try {
+      const supabase = await getSupabaseClient()
+      const { error } = await supabase.from('fleet_bookings').insert({
+        agency_id: agencyId,
+        vehicle_id: vehicleId,
+        client_id: clientId,
+        status,
+        starts_at: new Date(start).toISOString(),
+        ends_at: new Date(end).toISOString(),
+        total_amount: price * dayCount,
+        deposit_amount: deposit,
+      })
+      if (error) {
+        setFormError(error.code === '23P01' ? t('bookingConflict') : error.message)
+        return
       }
-      addRental(rental)
+      await loadAll()
+      window.dispatchEvent(new CustomEvent('luxrent-rentals-changed'))
+      resetForm()
+    } catch (cause) {
+      setFormError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setSaving(false)
     }
-    resetForm()
+  }
+
+  const updateStatus = async (booking: Booking, status: BookingStatus) => {
+    setFormError('')
+    if (!agencyId) return
+    try {
+      const supabase = await getSupabaseClient()
+      const { error } = await supabase
+        .from('fleet_bookings')
+        .update({ status })
+        .eq('id', booking.id)
+        .eq('agency_id', agencyId)
+      if (error) {
+        setFormError(error.code === '23P01' ? t('bookingConflict') : error.message)
+        return
+      }
+      await loadAll()
+      window.dispatchEvent(new CustomEvent('luxrent-rentals-changed'))
+      setSelectedId(null)
+    } catch (cause) {
+      setFormError(cause instanceof Error ? cause.message : String(cause))
+    }
   }
 
   const confirmPending = (booking: Booking) => {
@@ -143,18 +222,16 @@ export default function ReservationsPage({ t, language }: Props) {
       setFormError(t('bookingConflict'))
       return
     }
-    setBookings((current) => current.map((item) => item.id === booking.id ? { ...item, status: 'confirmed' } : item))
-    setSelectedId(null)
+    void updateStatus(booking, 'confirmed')
   }
 
   const cancelBooking = (booking: Booking) => {
-    setBookings((current) => current.map((item) => item.id === booking.id ? { ...item, status: 'cancelled' } : item))
-    setSelectedId(null)
+    void updateStatus(booking, 'cancelled')
   }
 
   const openNewBooking = () => {
     setFormError('')
-    setFormVehicleId('1')
+    setFormVehicleId(calendarVehicles[0]?.id ?? '')
     setMode('reservation')
     setIsAdding(true)
   }
@@ -163,7 +240,8 @@ export default function ReservationsPage({ t, language }: Props) {
     const openNew = () => openNewBooking()
     window.addEventListener('luxrent-open-reservations', openNew)
     return () => window.removeEventListener('luxrent-open-reservations', openNew)
-  }, [])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [calendarVehicles])
 
   const firstWeekDay = days[0]
   const lastWeekDay = days[6]
@@ -176,9 +254,8 @@ export default function ReservationsPage({ t, language }: Props) {
         <button type="button" className="clients-primary-button" onClick={openNewBooking}><Plus size={18} />{t('newRental')}</button>
       </div>
 
-      <div className="clients-demo-notice">
-        <ShieldAlert size={18} /><div><strong>{t('demoTag')}</strong><span>{t('calendarDemoNotice')}</span></div>
-      </div>
+      {pageError && <p className="client-form-error" role="alert">{pageError}</p>}
+      {loading && <p>Loading...</p>}
 
       <section className="panel fleet-calendar">
         <div className="calendar-toolbar">
@@ -229,25 +306,23 @@ export default function ReservationsPage({ t, language }: Props) {
       </section>
 
       {isAdding && (
-        <div className="client-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) resetForm() }}>
+        <div className="client-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) resetForm() }}>
           <section className="client-modal booking-modal" role="dialog" aria-modal="true" aria-labelledby="booking-form-title">
-            <div className="client-modal-heading"><div><p className="section-kicker">{t('demoTag')}</p><h3 id="booking-form-title">{mode === 'rental' ? t('startRentalNow') : t('newReservation')}</h3></div><button type="button" className="icon-quiet" onClick={resetForm} aria-label={t('close')}><X size={19} /></button></div>
-            <p className="client-modal-note">{t('bookingFormDemoNotice')}</p>
-            <form onSubmit={saveBooking}>
+            <div className="client-modal-heading"><div><p className="section-kicker">LUXRENT</p><h3 id="booking-form-title">{mode === 'rental' ? t('startRentalNow') : t('newReservation')}</h3></div><button type="button" className="icon-quiet" onClick={resetForm} aria-label={t('close')}><X size={19} /></button></div>
+            <form onSubmit={(event) => void saveBooking(event)}>
               <div className="booking-mode-switch"><button type="button" className={mode === 'reservation' ? 'mode-selected' : ''} onClick={() => setMode('reservation')}><CalendarDays size={16} />{t('saveAsReservation')}</button><button type="button" className={mode === 'rental' ? 'mode-selected' : ''} onClick={() => setMode('rental')}><CarFront size={16} />{t('startRentalNow')}</button></div>
-              <label>{t('bookingClientLabel')}<input name="client" required placeholder={t('bookingClientLabel')} /></label>
+              <label>{t('bookingClientLabel')}<select name="clientId" required defaultValue=""><option value="" disabled>—</option>{clientOptions.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}</select></label>
               <label>{t('vehicle')}<select name="vehicleId" value={formVehicleId} onChange={(event) => setFormVehicleId(event.target.value)}>{calendarVehicles.map((vehicle) => <option key={vehicle.id} value={vehicle.id}>{vehicle.name} · {vehicle.plate}</option>)}</select></label>
               <div className="booking-form-grid">
                 <label>{t('pickupDateTime')}<input name="start" type="datetime-local" value={formStart} onChange={(event) => setFormStart(event.target.value)} required /></label>
                 <label>{t('returnDateTime')}<input name="end" type="datetime-local" value={formEnd} onChange={(event) => setFormEnd(event.target.value)} required /></label>
                 <label>{t('dailyPrice')}<input name="price" type="number" min="1" defaultValue="500" required /></label>
                 <label>{t('depositAmount')}<input name="deposit" type="number" min="0" defaultValue="0" /></label>
-                <label>{t('paymentAmount')}<input name="paid" type="number" min="0" defaultValue="0" /></label>
                 {mode === 'reservation' && <label>{t('reservationStatus')}<select value={reservationStatus} onChange={(event) => setReservationStatus(event.target.value as 'confirmed' | 'pending')}><option value="confirmed">{t('booking_confirmed')}</option><option value="pending">{t('booking_pending')}</option></select></label>}
               </div>
-              <AvailabilityNotice available={!formStart || !formEnd || !hasConflict(bookings, Number(formVehicleId), formStart, formEnd)} pending={mode === 'reservation' && reservationStatus === 'pending'} t={t} />
+              <AvailabilityNotice available={!formStart || !formEnd || !hasConflict(bookings, formVehicleId, formStart, formEnd)} pending={mode === 'reservation' && reservationStatus === 'pending'} t={t} />
               {formError && <p className="client-form-error" role="alert">{formError}</p>}
-              <div className="client-modal-actions"><button type="button" className="client-cancel-button" onClick={resetForm}>{t('cancel')}</button><button type="submit" className="clients-primary-button">{mode === 'rental' ? t('startRentalNow') : t('saveAsReservation')}</button></div>
+              <div className="client-modal-actions"><button type="button" className="client-cancel-button" onClick={resetForm} disabled={saving}>{t('cancel')}</button><button type="submit" className="clients-primary-button" disabled={saving}>{mode === 'rental' ? t('startRentalNow') : t('saveAsReservation')}</button></div>
             </form>
           </section>
         </div>
@@ -256,14 +331,13 @@ export default function ReservationsPage({ t, language }: Props) {
       {selectedBooking && (
         <div className="client-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) { setSelectedId(null); setFormError('') } }}>
           <section className="client-modal" role="dialog" aria-modal="true" aria-labelledby="booking-details-title">
-            <div className="client-modal-heading"><div><p className="section-kicker">{t('demoTag')}</p><h3 id="booking-details-title">{selectedBooking.vehicle}</h3></div><button type="button" className="icon-quiet" onClick={() => { setSelectedId(null); setFormError('') }} aria-label={t('close')}><X size={19} /></button></div>
+            <div className="client-modal-heading"><div><p className="section-kicker">LUXRENT</p><h3 id="booking-details-title">{selectedBooking.vehicle}</h3></div><button type="button" className="icon-quiet" onClick={() => { setSelectedId(null); setFormError('') }} aria-label={t('close')}><X size={19} /></button></div>
             <div className={`booking-detail-status event-${selectedBooking.status}`}>{t(`booking_${selectedBooking.status}`)}</div>
-            <div className="booking-detail-list"><span>{t('bookingClientLabel')}<strong>{selectedBooking.client}</strong></span><span>{t('pickupDateTime')}<strong>{formatDateTime(selectedBooking.start, locale)}</strong></span><span>{t('returnDateTime')}<strong>{formatDateTime(selectedBooking.end, locale)}</strong></span><span>{t('dailyPrice')}<strong>{formatMoney(selectedBooking.price)} MAD</strong></span><span>{t('depositAmount')}<strong>{formatMoney(selectedBooking.deposit)} MAD</strong></span><span>{t('paymentAmount')}<strong>{formatMoney(selectedBooking.paid)} MAD</strong></span></div>
+            <div className="booking-detail-list"><span>{t('bookingClientLabel')}<strong>{selectedBooking.client}</strong></span><span>{t('pickupDateTime')}<strong>{formatDateTime(selectedBooking.start, locale)}</strong></span><span>{t('returnDateTime')}<strong>{formatDateTime(selectedBooking.end, locale)}</strong></span><span>Total<strong>{formatMoney(selectedBooking.total)} MAD</strong></span><span>{t('depositAmount')}<strong>{formatMoney(selectedBooking.deposit)} MAD</strong></span></div>
             {formError && <p className="client-form-error" role="alert">{formError}</p>}
-            <p className="client-modal-note">{t('bookingMutationDemoNotice')}</p>
             <div className="client-modal-actions">
               {selectedBooking.status === 'pending' && <button type="button" className="client-cancel-button" onClick={() => confirmPending(selectedBooking)}>{t('confirmReservation')}</button>}
-              {selectedBooking.status === 'confirmed' && <button type="button" className="client-cancel-button" onClick={() => cancelBooking(selectedBooking)}>{t('cancelReservation')}</button>}
+              {(selectedBooking.status === 'confirmed' || selectedBooking.status === 'pending') && <button type="button" className="client-cancel-button" onClick={() => cancelBooking(selectedBooking)}>{t('cancelReservation')}</button>}
               <button type="button" className="clients-primary-button" onClick={() => { setSelectedId(null); setFormError('') }}>{t('close')}</button>
             </div>
           </section>
@@ -273,12 +347,14 @@ export default function ReservationsPage({ t, language }: Props) {
   )
 }
 
+
+
 function AvailabilityNotice({ available, pending, t }: { available: boolean; pending: boolean; t: (key: string) => string }) {
   const key = pending ? 'pendingDoesNotBlock' : available ? 'vehicleAvailable' : 'vehicleUnavailable'
   return <div className={`availability-notice ${pending || available ? 'availability-ok' : 'availability-conflict'}`}><span />{t(key)}</div>
 }
 
-function hasConflict(bookings: Booking[], vehicleId: number, start: string, end: string, ignoreId?: number) {
+function hasConflict(bookings: Booking[], vehicleId: string, start: string, end: string, ignoreId?: string) {
   const startTime = new Date(start).getTime()
   const endTime = new Date(end).getTime()
   if (!Number.isFinite(startTime) || !Number.isFinite(endTime) || startTime >= endTime) return false
@@ -291,7 +367,7 @@ function hasConflict(bookings: Booking[], vehicleId: number, start: string, end:
 function allocateLanes(bookings: Booking[]) {
   const sorted = [...bookings].sort((a, b) => a.start.localeCompare(b.start))
   const laneEnds: number[] = []
-  const lanes = new Map<number, number>()
+  const lanes = new Map<string, number>()
   for (const booking of sorted) {
     const startTime = new Date(booking.start).getTime()
     const lane = laneEnds.findIndex((end) => end <= startTime)
@@ -312,51 +388,6 @@ function overlapsWeek(booking: Booking, first: Date, last: Date) {
   const weekStart = startOfDay(first).getTime()
   const weekEnd = addDays(startOfDay(last), 1).getTime()
   return new Date(booking.start).getTime() < weekEnd && new Date(booking.end).getTime() > weekStart
-}
-
-function createDemoBookings(weekStart: Date): Booking[] {
-  const at = (day: number, hour: number) => {
-    const date = addDays(weekStart, day)
-    date.setHours(hour, 0, 0, 0)
-    return toLocalInput(date)
-  }
-  return [
-    { id: 101, vehicleId: 1, vehicle: demoVehicles[0].name, client: 'Sarah El Amrani', start: at(0, 9), end: at(2, 10), status: 'active', price: 850, deposit: 2000, paid: 1700 },
-    { id: 102, vehicleId: 2, vehicle: demoVehicles[1].name, client: 'Youssef Benali', start: at(1, 10), end: at(3, 13), status: 'confirmed', price: 620, deposit: 1000, paid: 620 },
-    { id: 103, vehicleId: 3, vehicle: demoVehicles[2].name, client: 'Nadia Karim', start: at(2, 9), end: at(4, 17), status: 'pending', price: 1100, deposit: 0, paid: 0 },
-    { id: 104, vehicleId: 4, vehicle: demoVehicles[3].name, client: 'Maintenance', start: at(1, 8), end: at(2, 18), status: 'maintenance', price: 0, deposit: 0, paid: 0 },
-    { id: 105, vehicleId: 1, vehicle: demoVehicles[0].name, client: 'Omar Haddad', start: at(4, 10), end: at(6, 12), status: 'confirmed', price: 850, deposit: 1500, paid: 850 },
-  ]
-}
-
-function loadBookingPreview(): Booking[] {
-  try {
-    const stored = localStorage.getItem('luxrent-preview-bookings')
-    if (stored) {
-      const parsed = JSON.parse(stored)
-      if (Array.isArray(parsed)) return parsed as Booking[]
-    }
-  } catch {
-    // Keep labeled demo bookings if browser storage is unavailable or invalid.
-  }
-  return createDemoBookings(startOfWeek(new Date()))
-}
-
-function loadReservationVehicles(): { id: number; name: string; plate: string }[] {
-  try {
-    const stored = localStorage.getItem('luxrent-preview-vehicles')
-    if (stored) {
-      const parsed = JSON.parse(stored) as Array<{ id: number; brand: string; model: string; plate: string }>
-      if (Array.isArray(parsed)) {
-        return parsed
-          .filter((vehicle) => typeof vehicle.id === 'number' && vehicle.brand && vehicle.model)
-          .map((vehicle) => ({ id: vehicle.id, name: `${vehicle.brand} ${vehicle.model}`, plate: vehicle.plate }))
-      }
-    }
-  } catch {
-    // Keep demo fleet names if browser vehicle storage is unavailable or invalid.
-  }
-  return demoVehicles
 }
 
 function startOfWeek(date: Date) {

@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { ArrowDownLeft, ArrowUpRight, CircleDollarSign, FileText, Plus, Search, ShieldAlert, X } from 'lucide-react'
+import { useBackendAuth } from '../../backend/authContext'
 import { getDepositHeld, getDepositRemaining, getRentalOutstanding, getRentalPaid } from '../rentals/rentalFinance'
 import type { PaymentKind, PaymentTransaction, Rental } from '../rentals/rentalTypes'
 import { useRentalStore } from '../shared/RentalStoreContext'
@@ -9,6 +10,7 @@ const paymentKinds: PaymentKind[] = ['rental', 'deposit', 'rentalRefund', 'depos
 type Props = { t: (key: string) => string; language: string }
 
 export default function PaymentsPage({ t, language }: Props) {
+  const isPreview = useBackendAuth().status === 'preview'
   const { rentals, history, addTransaction } = useRentalStore()
   const allRentals = [...rentals, ...history]
   const historicalIds = new Set(history.map((rental) => rental.id))
@@ -80,9 +82,11 @@ export default function PaymentsPage({ t, language }: Props) {
         <button type="button" className="clients-primary-button" onClick={() => { setError(''); setIsAdding(true) }}><Plus size={18} />{t('newTransaction')}</button>
       </div>
 
-      <div className="clients-demo-notice">
-        <ShieldAlert size={18} /><div><strong>{t('demoTag')}</strong><span>{t('paymentsDemoNotice')}</span></div>
-      </div>
+      {isPreview && (
+        <div className="clients-demo-notice">
+          <ShieldAlert size={18} /><div><strong>{t('demoTag')}</strong><span>{t('paymentsDemoNotice')}</span></div>
+        </div>
+      )}
 
       <div className="payment-summary-grid">
         <article className="payment-summary-card"><span className="payment-summary-icon payment-summary-income"><ArrowDownLeft size={18} /></span><div><span>{t('paymentsReceived')}</span><strong>{formatMoney(rentalPayments)} MAD</strong></div></article>
@@ -120,9 +124,9 @@ export default function PaymentsPage({ t, language }: Props) {
       {isAdding && (
         <div className="client-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setIsAdding(false) }}>
           <section className="client-modal rental-modal" role="dialog" aria-modal="true" aria-labelledby="transaction-modal-title">
-            <div className="client-modal-heading"><div><p className="section-kicker">{t('demoTag')}</p><h3 id="transaction-modal-title">{t('newTransactionTitle')}</h3></div><button type="button" className="icon-quiet" onClick={() => setIsAdding(false)} aria-label={t('close')}><X size={19} /></button></div>
+            <div className="client-modal-heading"><div><p className="section-kicker">{isPreview ? t('demoTag') : 'LUXRENT'}</p><h3 id="transaction-modal-title">{t('newTransactionTitle')}</h3></div><button type="button" className="icon-quiet" onClick={() => setIsAdding(false)} aria-label={t('close')}><X size={19} /></button></div>
             <form className="rental-modal-form" onSubmit={saveTransaction}>
-              <p className="client-modal-note">{t('transactionDemoNote')}</p>
+              <p className="client-modal-note">{t(isPreview ? 'transactionDemoNote' : 'transactionLiveNote')}</p>
               <label>{t('transactionRental')}<select name="rentalId" value={rentalId} onChange={(event) => { const nextId = event.target.value; setRentalId(nextId); if (historicalIds.has(Number(nextId)) && (kind === 'rental' || kind === 'deposit')) setKind('rentalRefund') }} required>{allRentals.map((rental) => <option value={rental.id} key={rental.id}>{rental.client} · {rental.vehicle}{historicalIds.has(rental.id) ? ` · ${t('rentalStatus_completed')}` : ''}</option>)}</select></label>
               <label>{t('transactionType')}<select name="kind" value={kind} onChange={(event) => setKind(event.target.value as PaymentKind)}>{paymentKinds.map((value) => <option value={value} key={value} disabled={historicalIds.has(Number(rentalId)) && (value === 'rental' || value === 'deposit')}>{t(`paymentKind_${value}`)}</option>)}</select></label>
               <div className="extension-cost"><span>{t('availableAmount')}</span><strong>{formatMoney(allowedAmount)} MAD</strong></div>

@@ -47,6 +47,18 @@ npm run lint
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for the application boundaries and [PROJECT_DECISIONS.md](./PROJECT_DECISIONS.md) for the recorded design choices.
 
+## Windows updates
+
+Packaged Windows builds check the latest stable release in `Essakhi-Hamza/luxrent-releases` at startup and download available updates automatically. When an update is ready, LuxRent offers to restart and install it now or install it on a later quit. The release workflow publishes the NSIS installer and electron-builder update metadata when a `v*` tag is pushed.
+
+Configure these repository Actions secrets before publishing so the new build keeps using the same Supabase project:
+
+- `RELEASE_TOKEN` — token that can publish releases to `Essakhi-Hamza/luxrent-releases`.
+- `VITE_SUPABASE_URL` — the Supabase project URL.
+- `VITE_SUPABASE_PUBLISHABLE_KEY` — the project's publishable key; never use a service-role or secret key.
+
+To test an update from an installed 1.0.8 build, prepare a future version (for example, set `package.json` and `package-lock.json` to `1.0.9`), commit that change, and push a `v1.0.9` tag pointing to it. After the workflow publishes the non-draft stable release with `latest.yml`, the `.exe`, and its `.blockmap`, launch LuxRent 1.0.8 while online. It should download the update and show the restart prompt. Choose **Restart and install**, then verify the app opens as 1.0.9 and that existing local data and authentication remain available. Do not reuse or move the existing `v1.0.8` tag.
+
 ## Prototype status
 
 Working in preview mode:

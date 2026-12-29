@@ -1,0 +1,1044 @@
+﻿===== C:\Hep\desktop-app\src\backend\supabaseClient.ts
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+const supabaseUrl = import.meta.env.VITE_SUPABASE_URL?.trim() ?? ''
+const supabasePublishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY?.trim() ?? ''
+let client: Promise<SupabaseClient> | null = null
+
+function isPrivilegedKey(key: string) {
+  if (/sb_secret_/i.test(key) || /service[_-]?role/i.test(key)) return true
+
+  const parts = key.split('.')
+  if (parts.length !== 3) return false
+  try {
+    const payload = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/'))) as { role?: unknown }
+    return payload.role === 'service_role'
+  } catch {
+    return false
+  }
+}
+
+export function isSupabaseConfigured() {
+  const isLocalUrl = supabaseUrl.startsWith('http://localhost') || supabaseUrl.startsWith('http://127.0.0.1')
+  const isRemoteUrl = supabaseUrl.startsWith('https://')
+  return Boolean(
+    (isLocalUrl || isRemoteUrl) &&
+    supabasePublishableKey &&
+    !supabaseUrl.includes('YOUR_PROJECT') &&
+    !supabasePublishableKey.includes('YOUR_SUPABASE') &&
+    !isPrivilegedKey(supabasePublishableKey),
+  )
+}
+
+export async function getSupabaseClient() {
+  if (!isSupabaseConfigured()) {
+    throw new Error('Supabase is not configured with a safe publishable key. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY in the local environment.')
+  }
+  if (!client) {
+    client = import('@supabase/supabase-js').then(({ createClient }) =>
+      createClient(supabaseUrl, supabasePublishableKey, {
+        auth: {
+          persistSession: true,
+          autoRefreshToken: true,
+        },
+      }),
+    ).catch((error: unknown) => {
+      client = null
+      throw error
+    })
+  }
+  return client
+}
+===== C:\Hep\desktop-app\src\features\clients\ClientsPage.tsx
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import {
+  ArrowLeft,
+  Mail,
+  MapPin,
+  Pencil,
+  Phone,
+  Plus,
+  Search,
+  ShieldAlert,
+  Trash2,
+  UserRound,
+  X,
+} from 'lucide-react'
+import { useBackendAuth } from '../../backend/authContext'
+import { getSupabaseClient } from '../../backend/supabaseClient'
+import { archiveClient, createClient, listClients, type ClientRow } from '../../backend/clientsService'
+
+type ClientRecord = {
+  id: string
+  name: string
+  email: string
+  phone: string
+  city: string
+  rentals: number
+  joined: string
+}
+
+const demoClients: ClientRecord[] = [
+  { id: '1', name: 'Sarah El Amrani', email: 'sarah.elamrani@example.test', phone: '+212 6 12 34 56 78', city: 'Casablanca', rentals: 8, joined: '12 Feb 2024' },
+  { id: '2', name: 'Youssef Benali', email: 'youssef.benali@example.test', phone: '+212 6 23 45 67 89', city: 'Rabat', rentals: 5, joined: '04 Jun 2024' },
+  { id: '3', name: 'Nadia Karim', email: 'nadia.karim@example.test', phone: '+212 6 34 56 78 90', city: 'Marrakech', rentals: 3, joined: '19 Sep 2024' },
+  { id: '4', name: 'Omar Haddad', email: 'omar.haddad@example.test', phone: '+212 6 45 67 89 01', city: 'Tangier', rentals: 1, joined: '07 Jan 2025' },
+]
+
+type ClientsPageProps = { t: (key: string) => string }
+
+export default function ClientsPage({ t }: ClientsPageProps) {
+  const auth = useBackendAuth()
+  const isPreview = auth.status === 'preview'
+  const agencyId = auth.agencyId
+
+  const [clients, setClients] = useState<ClientRecord[]>(isPreview ? demoClients : [])
+  const [isLoading, setIsLoading] = useState(!isPreview)
+  const [pageError, setPageError] = useState('')
+  const [query, setQuery] = useState('')
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [isAdding, setIsAdding] = useState(false)
+  const [isSaving, setIsSaving] = useState(false)
+  const [formError, setFormError] = useState('')
+  const [isEditing, setIsEditing] = useState(false)
+
+  useEffect(() => {
+    if (isPreview || !agencyId) return
+    let active = true
+    setIsLoading(true)
+    setPageError('')
+    listClients(agencyId)
+      .then((rows) => {
+        if (active) setClients(rows.map((row) => toClientRecord(row, t('notProvided'))))
+      })
+      .catch((cause: unknown) => {
+        if (active) setPageError(getErrorMessage(cause))
+      })
+      .finally(() => {
+        if (active) setIsLoading(false)
+      })
+    return () => {
+      active = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agencyId, isPreview])
+
+  useEffect(() => {
+    const openNew = () => { setFormError(''); setIsAdding(true) }
+    window.addEventListener('luxrent-open-clients', openNew)
+    return () => window.removeEventListener('luxrent-open-clients', openNew)
+  }, [])
+
+  const selectedClient = clients.find((client) => client.id === selectedId)
+  const filteredClients = useMemo(() => {
+    const normalizedQuery = query.trim().toLocaleLowerCase()
+    if (!normalizedQuery) return clients
+    return clients.filter((client) =>
+      [client.name, client.email, client.phone, client.city]
+        .some((value) => value.toLocaleLowerCase().includes(normalizedQuery)),
+    )
+  }, [clients, query])
+
+  const deleteClient = async (clientId: string) => {
+    if (!window.confirm(t('deleteClientConfirm'))) return
+    setPageError('')
+    try {
+      if (!isPreview) await archiveClient(clientId)
+      setClients((current) => current.filter((client) => client.id !== clientId))
+      setSelectedId((current) => current === clientId ? null : current)
+    } catch (cause) {
+      setPageError(getErrorMessage(cause))
+    }
+  }
+
+  const addClient = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setFormError('')
+    const formData = new FormData(event.currentTarget)
+    const name = String(formData.get('name') ?? '').trim()
+    const email = String(formData.get('email') ?? '').trim()
+    const phone = String(formData.get('phone') ?? '').trim()
+    const city = String(formData.get('city') ?? '').trim()
+
+    if (!name || !email || !phone) {
+      setFormError(t('clientRequiredFields'))
+      return
+    }
+
+    setIsSaving(true)
+    try {
+      if (isPreview) {
+        const previewClient: ClientRecord = {
+          id: `preview-${Date.now()}`,
+          name,
+          email,
+          phone,
+          city: city || t('notProvided'),
+          rentals: 0,
+          joined: formatDate(new Date()),
+        }
+        setClients((current) => [previewClient, ...current])
+        setSelectedId(previewClient.id)
+      } else {
+        if (!agencyId) throw new Error('No agency is linked to this account.')
+        const row = await createClient(agencyId, { full_name: name, email, phone, city: city || null })
+        const record = toClientRecord(row, t('notProvided'))
+        setClients((current) => [record, ...current])
+        setSelectedId(record.id)
+      }
+      setIsAdding(false)
+    } catch (cause) {
+      setFormError(getErrorMessage(cause))
+    } finally {
+      setIsSaving(false)
+    }
+  }
+  const editClient = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setFormError('')
+    if (!selectedClient) return
+    const formData = new FormData(event.currentTarget)
+    const name = String(formData.get('name') ?? '').trim()
+    const email = String(formData.get('email') ?? '').trim()
+    const phone = String(formData.get('phone') ?? '').trim()
+    const city = String(formData.get('city') ?? '').trim()
+    if (!name || !email || !phone) {
+      setFormError(t('clientRequiredFields'))
+      return
+    }
+    setIsSaving(true)
+    try {
+      if (!isPreview) {
+        const supabase = await getSupabaseClient()
+        const { error } = await supabase
+          .from('clients')
+          .update({ full_name: name, email, phone, city: city || null })
+          .eq('id', selectedClient.id)
+        if (error) throw new Error(error.message)
+      }
+      setClients((current) =>
+        current.map((c) =>
+          c.id === selectedClient.id ? { ...c, name, email, phone, city: city || t('notProvided') } : c,
+        ),
+      )
+      setIsEditing(false)
+    } catch (cause) {
+      setFormError(getErrorMessage(cause))
+    } finally {
+      setIsSaving(false)
+    }
+  }
+  return (
+    <div className="clients-page">
+      <div className="clients-heading">
+        <div>
+          <p className="section-kicker">LUXRENT</p>
+          <h2>{t('clientDirectory')}</h2>
+          <p className="clients-subtitle">{t('clientDirectorySubtitle')}</p>
+        </div>
+        {!selectedClient && (
+          <button type="button" className="clients-primary-button" onClick={() => { setFormError(''); setIsAdding(true) }}>
+            <Plus size={18} />{t('addClient')}
+          </button>
+        )}
+      </div>
+
+      {isPreview && (
+        <div className="clients-demo-notice">
+          <ShieldAlert size={18} />
+          <div><strong>{t('demoTag')}</strong><span>{t('clientDemoNotice')}</span></div>
+        </div>
+      )}
+
+      {pageError && <p className="client-form-error" role="alert">{pageError}</p>}
+
+      {selectedClient ? (
+        <section className="client-profile panel">
+          <button type="button" className="client-back-button" onClick={() => setSelectedId(null)}>
+            <ArrowLeft size={17} />{t('backToClients')}
+          </button>
+          <div className="client-profile-heading">
+            <div className="client-avatar">{getInitials(selectedClient.name)}</div>
+            <div className="client-profile-name"><h3>{selectedClient.name}</h3><span>{t('clientSince')} {selectedClient.joined}</span></div>
+            {isPreview && <span className="client-demo-badge">{t('demoTag')}</span>}
+            <button type="button" className="clients-primary-button" onClick={() => { setFormError(''); setIsEditing(true) }}><Pencil size={16} /> Modifier</button><button type="button" className="clients-primary-button" onClick={() => void deleteClient(selectedClient.id)}><Trash2 size={16} /> {t('deleteClient')}</button>
+          </div>
+
+          <div className="client-stat-grid">
+            <div><span>{t('rentalHistoryCount')}</span><strong>{selectedClient.rentals}</strong></div>
+            <div><span>{t('activeRentals')}</span><strong>0</strong></div>
+            <div><span>{t('outstandingBalance')}</span><strong>{'\u2014'}</strong></div>
+          </div>
+
+          <div className="client-profile-columns">
+            <section className="client-info-card">
+              <h4>{t('contactInformation')}</h4>
+              <div className="client-info-row"><Mail size={17} /><div><span>{t('emailAddress')}</span><strong>{selectedClient.email}</strong></div></div>
+              <div className="client-info-row"><Phone size={17} /><div><span>{t('phoneNumber')}</span><strong>{selectedClient.phone}</strong></div></div>
+              <div className="client-info-row"><MapPin size={17} /><div><span>{t('city')}</span><strong>{selectedClient.city}</strong></div></div>
+            </section>
+          </div>
+
+          <section className="client-info-card client-history-card">
+            <h4>{t('rentalHistory')}</h4>
+            <div className="client-empty-state"><UserRound size={20} /><p>{t('historyNotConnected')}</p></div>
+          </section>
+        </section>
+      ) : (
+        <section className="panel client-directory">
+          <div className="client-list-toolbar">
+            <div className="client-search"><Search size={18} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t('searchClients')} aria-label={t('searchClients')} /></div>
+            <span className="client-result-count">{filteredClients.length} {t('clientsShown')}</span>
+          </div>
+
+          {isLoading ? (
+            <div className="client-no-results" role="status"><p>{t('authLoading')}</p></div>
+          ) : filteredClients.length ? (
+            <div className="client-table-scroll">
+              <table className="client-table" style={{ tableLayout: 'fixed', width: '100%' }}>
+<colgroup><col style={{ width: '30%' }} /><col style={{ width: '30%' }} /><col style={{ width: '20%' }} /><col style={{ width: '20%' }} /></colgroup>
+                <thead><tr><th>{t('clientName')}</th><th>{t('contactInformation')}</th><th>{t('city')}</th><th>{t('rentalHistoryCount')}</th></tr></thead>
+                <tbody>
+                  {filteredClients.map((client) => (
+                    <tr key={client.id} onClick={() => setSelectedId(client.id)} style={{ cursor: 'pointer' }}>
+                      <td><button type="button" className="client-name-button"><span className="client-avatar-small">{getInitials(client.name)}</span><strong>{client.name}</strong></button></td>
+                      <td><span className="client-table-email">{client.email}</span><span className="client-table-phone">{client.phone}</span></td>
+                      <td>{client.city}</td>
+                      <td><span className="rental-count-pill">{client.rentals}</span></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="client-no-results"><Search size={22} /><p>{t('noClientsFound')}</p></div>
+          )}
+        </section>
+      )}
+
+      {isAdding && (
+        <div className="client-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !isSaving) setIsAdding(false) }}>
+          <section className="client-modal" role="dialog" aria-modal="true" aria-labelledby="add-client-title">
+            <div className="client-modal-heading"><div><p className="section-kicker">{isPreview ? t('demoTag') : 'LUXRENT'}</p><h3 id="add-client-title">{t('addClient')}</h3></div><button type="button" className="icon-quiet" onClick={() => setIsAdding(false)} aria-label={t('close')}><X size={19} /></button></div>
+            {isPreview && <p className="client-modal-note">{t('clientFormDemoNotice')}</p>}
+            <form onSubmit={(event) => void addClient(event)}>
+              <label>{t('fullName')}<input name="name" autoComplete="name" required /></label>
+              <label>{t('emailAddress')}<input name="email" type="email" autoComplete="email" required /></label>
+              <label>{t('phoneNumber')}<input name="phone" type="tel" autoComplete="tel" required /></label>
+              <label>{t('city')}<input name="city" autoComplete="address-level2" /></label>
+              {formError && <p className="client-form-error" role="alert">{formError}</p>}
+              <div className="client-modal-actions">
+                <button type="button" className="client-cancel-button" onClick={() => setIsAdding(false)} disabled={isSaving}>{t('cancel')}</button>
+                <button type="submit" className="clients-primary-button" disabled={isSaving}>{t('addClient')}</button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
+      {isEditing && selectedClient && (
+        <div className="client-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !isSaving) setIsEditing(false) }}>
+          <section className="client-modal" role="dialog" aria-modal="true">
+            <div className="client-modal-heading"><div><h3>Modifier</h3></div><button type="button" className="icon-quiet" onClick={() => setIsEditing(false)} aria-label={t('close')}><X size={19} /></button></div>
+            <form onSubmit={(event) => void editClient(event)}>
+              <label>{t('fullName')}<input name="name" defaultValue={selectedClient.name} required /></label>
+              <label>{t('emailAddress')}<input name="email" type="email" defaultValue={selectedClient.email} required /></label>
+              <label>{t('phoneNumber')}<input name="phone" type="tel" defaultValue={selectedClient.phone} required /></label>
+              <label>{t('city')}<input name="city" defaultValue={selectedClient.city === t('notProvided') ? '' : selectedClient.city} /></label>
+              {formError && <p className="client-form-error" role="alert">{formError}</p>}
+              <div className="client-modal-actions">
+                <button type="button" className="client-cancel-button" onClick={() => setIsEditing(false)} disabled={isSaving}>{t('cancel')}</button>
+                <button type="submit" className="clients-primary-button" disabled={isSaving}>{t('saveChanges')}</button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function toClientRecord(row: ClientRow, notProvided: string): ClientRecord {
+  return {
+    id: row.id,
+    name: row.full_name,
+    email: row.email ?? '',
+    phone: row.phone,
+    city: row.city ?? notProvided,
+    rentals: 0,
+    joined: formatDate(new Date(row.created_at)),
+  }
+}
+
+function formatDate(date: Date) {
+  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(date)
+}
+
+function getInitials(name: string) {
+  return name.split(/\s+/).slice(0, 2).map((part) => part.charAt(0)).join('').toLocaleUpperCase()
+}
+
+function getErrorMessage(error: unknown) {
+  return error instanceof Error ? error.message : String(error)
+}
+===== C:\Hep\desktop-app\src\features\rentals\demoRentals.ts
+import type { Rental } from './rentalTypes'
+
+export function createDemoRentals(): Rental[] {
+  const start = (hours: number) => relativeDateTime(hours)
+  const time = Date.now()
+  return [
+    { id: 501, client: 'Sarah El Amrani', phone: '+212 6 12 34 56 78', vehicle: 'Mercedes-Benz C-Class', vehicleId: 1, plate: '12345-A-6', startAt: start(-48), returnAt: start(48), dailyPrice: 850, rentalTotal: 3400, deposit: 2000, payments: [{ id: 1, amount: 1700, method: 'cash', kind: 'rental', date: new Date(time - 24 * 3600000).toISOString() }], destination: 'Casablanca city centre', destinationStatus: 'inside', mileage: 18400, fuel: 80, additionalCharges: 0, extensionCharges: 0, status: 'normal' },
+    { id: 502, client: 'Youssef Benali', phone: '+212 6 23 45 67 89', vehicle: 'Volkswagen Tiguan', vehicleId: 2, plate: '67890-B-6', startAt: start(-72), returnAt: start(20), dailyPrice: 620, rentalTotal: 2480, deposit: 1200, payments: [{ id: 2, amount: 1240, method: 'card', kind: 'rental', date: new Date(time - 48 * 3600000).toISOString() }], destination: 'Rabat', destinationStatus: 'inside', mileage: 32600, fuel: 55, additionalCharges: 0, extensionCharges: 0, status: 'dueSoon' },
+    { id: 503, client: 'Nadia Karim', phone: '+212 6 34 56 78 90', vehicle: 'Range Rover Evoque', vehicleId: 3, plate: '24680-C-6', startAt: start(-96), returnAt: start(5), dailyPrice: 1100, rentalTotal: 5500, deposit: 3000, payments: [{ id: 3, amount: 1100, method: 'transfer', kind: 'rental', date: new Date(time - 72 * 3600000).toISOString() }], destination: 'Agadir â€” outside permitted area', destinationStatus: 'outside', mileage: 12100, fuel: 42, additionalCharges: 0, extensionCharges: 0, status: 'urgent' },
+    { id: 504, client: 'Omar Haddad', phone: '+212 6 45 67 89 01', vehicle: 'Dacia Duster', vehicleId: 4, plate: '13579-D-6', startAt: start(-120), returnAt: start(-1), dailyPrice: 420, rentalTotal: 2100, deposit: 1000, payments: [{ id: 4, amount: 840, method: 'cash', kind: 'rental', date: new Date(time - 96 * 3600000).toISOString() }], destination: 'Tangier', destinationStatus: 'inside', mileage: 54200, fuel: 60, additionalCharges: 0, extensionCharges: 0, status: 'overdue' },
+  ]
+}
+
+export function relativeDateTime(hours: number) {
+  return new Date(Date.now() + hours * 3_600_000).toISOString()
+}
+===== C:\Hep\desktop-app\src\features\rentals\rentalTypes.ts
+export type PaymentMethod = 'cash' | 'transfer' | 'card'
+export type PaymentKind = 'rental' | 'deposit' | 'rentalRefund' | 'depositRefund'
+export type PaymentTransaction = {
+  id: number
+  amount: number
+  method: PaymentMethod
+  kind: PaymentKind
+  date: string
+}
+
+export type RentalStatus = 'normal' | 'dueSoon' | 'urgent' | 'overdue' | 'completed'
+export type Rental = {
+  id: number
+  client: string
+  phone: string
+  vehicle: string
+  vehicleId: number
+  plate: string
+  startAt: string
+  returnAt: string
+  dailyPrice: number
+  rentalTotal: number
+  deposit: number
+  payments: PaymentTransaction[]
+  destination: string
+  destinationStatus: 'inside' | 'outside'
+  mileage: number
+  fuel: number
+  additionalCharges: number
+  extensionCharges: number
+  status: RentalStatus
+  damages?: string
+  returnPhotos?: string[]
+  returnedAt?: string
+}
+===== C:\Hep\desktop-app\src\features\shared\RentalStoreContext.ts
+import { createContext, useContext } from 'react'
+import type { PaymentTransaction, Rental } from '../rentals/rentalTypes'
+
+export type RentalStore = {
+  rentals: Rental[]
+  history: Rental[]
+  addRental: (rental: Rental) => void
+  updateRental: (id: number, update: (rental: Rental) => Rental) => void
+  completeRental: (id: number, completed: Rental) => void
+  addTransaction: (id: number, transaction: Omit<PaymentTransaction, 'id'>) => void
+}
+
+export const RentalStoreContext = createContext<RentalStore | null>(null)
+
+export function useRentalStore() {
+  const store = useContext(RentalStoreContext)
+  if (!store) throw new Error('useRentalStore must be used within RentalStoreProvider')
+  return store
+}
+===== C:\Hep\desktop-app\src\App.tsx
+import { useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import {
+  Bell,
+  Check,
+  CalendarDays,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  CircleDollarSign,
+  Clock3,
+  FileText,
+  ArrowUpRight,
+  LayoutDashboard,
+  Menu,
+  Settings,
+  Users,
+  CarFront,
+  KeyRound,
+  ChartNoAxesCombined,
+  TriangleAlert,
+} from 'lucide-react'
+import ClientsPage from './features/clients/ClientsPage'
+import VehiclesPage from './features/vehicles/VehiclesPage'
+import ReservationsPage from './features/reservations/ReservationsPage'
+import ActiveRentalsPage from './features/rentals/ActiveRentalsPage'
+import DocumentsPage from './features/documents/DocumentsPage'
+import PaymentsPage from './features/payments/PaymentsPage'
+import NotificationsPage from './features/notifications/NotificationsPage'
+import ReportsPage from './features/reports/ReportsPage'
+import SettingsPage from './features/settings/SettingsPage'
+import { RentalStoreProvider } from './features/shared/RentalStore'
+import { useRentalStore } from './features/shared/RentalStoreContext'
+import { getSupabaseClient, isSupabaseConfigured } from './backend/supabaseClient'
+
+type Language = 'fr' | 'ar' | 'en'
+
+const navigation = [
+  { id: 'dashboard', icon: LayoutDashboard, label: 'dashboard' },
+  { id: 'clients', icon: Users, label: 'clients' },
+  { id: 'vehicles', icon: CarFront, label: 'vehicles' },
+  { id: 'reservations', icon: CalendarDays, label: 'reservations' },
+  { id: 'rentals', icon: KeyRound, label: 'rentals' },
+  { id: 'documents', icon: FileText, label: 'documents' },
+  { id: 'payments', icon: CircleDollarSign, label: 'payments' },
+  { id: 'notifications', icon: Bell, label: 'notifications' },
+  { id: 'reports', icon: ChartNoAxesCombined, label: 'reports' },
+  { id: 'settings', icon: Settings, label: 'settings' },
+] as const
+
+const demoReturns = [
+  { time: '10:30', vehicle: 'Mercedes-Benz C-Class', client: 'Sarah El Amrani', state: 'Due soon' },
+  { time: '13:00', vehicle: 'Volkswagen Tiguan', client: 'Youssef Benali', state: 'On time' },
+  { time: '17:30', vehicle: 'Range Rover Evoque', client: 'Nadia Karim', state: 'On time' },
+]
+
+const demoAlerts = [
+  { icon: Clock3, title: 'alertLate', detail: 'Dacia Duster Â· 45 min overdue', tone: 'red' },
+  { icon: TriangleAlert, title: 'alertExpiry', detail: 'BMW X3 Â· 12 days remaining', tone: 'gold' },
+  { icon: CircleDollarSign, title: 'alertPayment', detail: 'Rental #LR-2048 Â· 1,200 MAD', tone: 'blue' },
+]
+
+const demoActivity = [
+  { icon: KeyRound, title: 'activityRental', detail: 'Mercedes-Benz C-Class Â· 09:12', amount: '+ 850 MAD' },
+  { icon: Users, title: 'activityClient', detail: 'Sarah El Amrani Â· 08:46', amount: '' },
+  { icon: Check, title: 'activityPayment', detail: 'Rental #LR-2045 Â· 08:20', amount: '+ 1,500 MAD' },
+]
+
+function App() {
+  return (
+    <RentalStoreProvider>
+      <LuxRentApp />
+    </RentalStoreProvider>
+  )
+}
+
+function LuxRentApp() {
+  const { t, i18n } = useTranslation()
+  const [activePage, setActivePage] = useState('dashboard')
+  const [collapsed, setCollapsed] = useState(false)
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const [activeAgencyId, setActiveAgencyId] = useState('')
+  const [agencyLoading, setAgencyLoading] = useState(true)
+  const [agencyError, setAgencyError] = useState('')
+  const isRtl = i18n.language === 'ar'
+
+  useEffect(() => {
+    document.documentElement.lang = i18n.language
+    document.documentElement.dir = i18n.language === 'ar' ? 'rtl' : 'ltr'
+  }, [i18n.language])
+
+  useEffect(() => {
+    let cancelled = false
+
+    const loadAgency = async () => {
+      if (!isSupabaseConfigured()) {
+        setAgencyLoading(false)
+        return
+      }
+
+      try {
+        const supabase = await getSupabaseClient()
+        const {
+          data: { user },
+          error: userError,
+        } = await supabase.auth.getUser()
+
+        if (userError) throw userError
+        if (!user) {
+          if (!cancelled) setAgencyLoading(false)
+          return
+        }
+
+        const { data, error: membershipError } = await supabase
+          .from('agency_memberships')
+          .select('agency_id')
+          .eq('user_id', user.id)
+          .order('created_at', { ascending: true })
+          .limit(1)
+          .maybeSingle()
+
+        if (membershipError) throw membershipError
+
+        if (!cancelled) {
+          setActiveAgencyId(data?.agency_id ?? '')
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setAgencyError(err instanceof Error ? err.message : 'Failed to load agency.')
+        }
+      } finally {
+        if (!cancelled) {
+          setAgencyLoading(false)
+        }
+      }
+    }
+
+    void loadAgency()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const changeLanguage = (language: Language) => {
+    void i18n.changeLanguage(language)
+    localStorage.setItem('luxrent-language', language)
+  }
+
+  const activeLabel = navigation.find((item) => item.id === activePage)?.label ?? 'dashboard'
+
+  return (
+    <div className="app-shell">
+      <aside className={`sidebar ${collapsed ? 'sidebar-collapsed' : ''} ${mobileMenuOpen ? 'sidebar-open' : ''}`}>
+        <div className="brand">
+          <div className="brand-mark" aria-hidden="true">LR</div>
+          {!collapsed && (
+            <div>
+              <strong>{t('appName')}</strong>
+              <span>RENTAL MANAGEMENT</span>
+            </div>
+          )}
+        </div>
+
+        <nav className="sidebar-nav" aria-label={t('dashboard')}>
+          {navigation.map((item) => {
+            const Icon = item.icon
+            const isActive = activePage === item.id
+            return (
+              <button
+                type="button"
+                key={item.id}
+                className={`nav-item ${isActive ? 'nav-item-active' : ''}`}
+                onClick={() => {
+                  setActivePage(item.id)
+                  setMobileMenuOpen(false)
+                }}
+                title={collapsed ? t(item.label) : undefined}
+                aria-current={isActive ? 'page' : undefined}
+              >
+                <Icon size={20} strokeWidth={1.8} />
+                {!collapsed && <span>{t(item.label)}</span>}
+              </button>
+            )
+          })}
+        </nav>
+
+        <div className="sidebar-footer">
+          <div className="employee-avatar" aria-hidden="true">E</div>
+          {!collapsed && (
+            <div className="employee-details">
+              <strong>{t('employee')}</strong>
+              <span>{t('demoTag')}</span>
+            </div>
+          )}
+          <button
+            type="button"
+            className="collapse-button"
+            onClick={() => setCollapsed((value) => !value)}
+            title={collapsed ? t('expandMenu') : t('collapseMenu')}
+            aria-label={collapsed ? t('expandMenu') : t('collapseMenu')}
+          >
+            {isRtl
+              ? collapsed ? <ChevronLeft size={18} /> : <ChevronRight size={18} />
+              : collapsed ? <ChevronRight size={18} /> : <ChevronLeft size={18} />}
+          </button>
+        </div>
+      </aside>
+
+      {mobileMenuOpen && (
+        <button
+          type="button"
+          className="sidebar-backdrop"
+          aria-label={t('collapseMenu')}
+          onClick={() => setMobileMenuOpen(false)}
+        />
+      )}
+
+      <main className="main-area">
+        <header className="topbar">
+          <button
+            type="button"
+            className="mobile-menu-button"
+            onClick={() => setMobileMenuOpen(true)}
+            aria-label={t('expandMenu')}
+          >
+            <Menu size={22} />
+          </button>
+
+          <div>
+            <p className="topbar-eyebrow">LuxRent</p>
+            <h1>{t(activeLabel)}</h1>
+          </div>
+
+          <label className="language-select">
+            <span>{t('language')}</span>
+            <select
+              value={i18n.language}
+              onChange={(event) => changeLanguage(event.target.value as Language)}
+              aria-label={t('language')}
+            >
+              <option value="fr">FranÃ§ais</option>
+              <option value="ar">Ø§Ù„Ø¹Ø±Ø¨ÙŠØ©</option>
+              <option value="en">English</option>
+            </select>
+          </label>
+        </header>
+
+        <section className="content">
+          {activePage === 'dashboard' ? (
+            <Dashboard t={t} onNavigate={setActivePage} agencyId={activeAgencyId} />
+          ) : activePage === 'clients' ? (
+            <ClientsPage t={t} />
+          ) : activePage === 'vehicles' ? (
+            agencyLoading ? (
+              <p>Loading agency...</p>
+            ) : agencyError ? (
+              <p className="client-form-error" role="alert">{agencyError}</p>
+            ) : activeAgencyId ? (
+              <VehiclesPage t={t} agencyId={activeAgencyId} />
+            ) : (
+              <p className="client-form-error" role="alert">No agency membership found for this user.</p>
+            )
+          ) : activePage === 'reservations' ? (
+            <ReservationsPage t={t} language={i18n.language} />
+          ) : activePage === 'rentals' ? (
+            <ActiveRentalsPage t={t} language={i18n.language} />
+          ) : activePage === 'documents' ? (
+            <DocumentsPage t={t} language={i18n.language} />
+          ) : activePage === 'payments' ? (
+            <PaymentsPage t={t} language={i18n.language} />
+          ) : activePage === 'notifications' ? (
+            <NotificationsPage t={t} language={i18n.language} onNavigate={setActivePage} />
+          ) : activePage === 'reports' ? (
+            <ReportsPage t={t} language={i18n.language} />
+          ) : activePage === 'settings' ? (
+            <SettingsPage t={t} language={i18n.language} onLanguageChange={changeLanguage} />
+          ) : (
+            <div className="module-state">
+              <div className="module-state-mark" aria-hidden="true">
+                {(() => {
+                  const Icon = navigation.find((item) => item.id === activePage)?.icon ?? LayoutDashboard
+                  return <Icon size={30} />
+                })()}
+              </div>
+              <h2>{t(activeLabel)}</h2>
+              <p>{t('moduleNotStarted')}</p>
+            </div>
+          )}
+        </section>
+      </main>
+    </div>
+  )
+}
+
+function Dashboard({
+  t,
+  onNavigate,
+  agencyId,
+}: {
+  t: (key: string) => string
+  onNavigate: (page: string) => void
+  agencyId: string
+}) {
+  const { rentals } = useRentalStore()
+  const [availableCount, setAvailableCount] = useState(0)
+  useEffect(() => {
+    if (!agencyId || !isSupabaseConfigured()) return
+    const load = async () => {
+      const supabase = await getSupabaseClient()
+      const { count } = await supabase
+        .from('vehicles')
+        .select('*', { count: 'exact', head: true })
+        .eq('agency_id', agencyId)
+        .eq('status', 'available')
+        .is('archived_at', null)
+      setAvailableCount(count ?? 0)
+    }
+    void load()
+  }, [agencyId])
+  const [revenuePeriod, setRevenuePeriod] = useState<'week' | 'month' | 'quarter'>('week')
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000)
+    return () => window.clearInterval(timer)
+  }, [])
+  const metrics = [
+    { label: 'activeRentals', value: String(rentals.length).padStart(2, '0'), icon: KeyRound, tone: 'gold' },
+   { label: 'availableVehicles', value: String(availableCount).padStart(2, '0'), icon: CarFront, tone: 'green' },
+    { label: 'returnsToday', value: String(rentals.filter((rental) => {
+      const remaining = new Date(rental.returnAt).getTime() - now
+      return remaining >= -86_400_000 && remaining <= 86_400_000
+    }).length).padStart(2, '0'), icon: CalendarDays, tone: 'blue' },
+    { label: 'attentionAlerts', value: String(rentals.filter((rental) => new Date(rental.returnAt).getTime() < now).length + rentals.filter((rental) => new Date(rental.returnAt).getTime() - now <= 6 * 3_600_000).length).padStart(2, '0'), icon: TriangleAlert, tone: 'red' },
+  ]
+
+  const shortcuts = [
+    { label: 'newRental', icon: KeyRound, page: 'reservations' },
+    { label: 'addClient', icon: Users, page: 'clients' },
+    { label: 'addVehicle', icon: CarFront, page: 'vehicles' },
+  ]
+
+  return (
+    <div className="dashboard">
+      <div className="dashboard-heading">
+        <div>
+          <p className="section-kicker">LUXRENT</p>
+          <h2>{t('welcome')}</h2>
+        </div>
+        <div className="date-chip"><CalendarDays size={16} /> Monday, 23 November</div>
+      </div>
+
+     
+
+      <h3 className="section-title">{t('todayOverview')}</h3>
+      <div className="metric-grid">
+        {metrics.map((metric) => {
+          const Icon = metric.icon
+          return (
+            <article className="metric-card" key={metric.label}>
+              <div className={`metric-icon metric-${metric.tone}`}><Icon size={20} /></div>
+              <div className="metric-copy">
+                <span>{t(metric.label)}</span>
+                <strong>{metric.value}</strong>
+              </div>
+              <ArrowUpRight className="metric-arrow" size={17} />
+            </article>
+          )
+        })}
+      </div>
+
+      <div className="dashboard-columns">
+        <div className="dashboard-primary">
+          <section className="panel quick-panel">
+            <div className="panel-heading">
+              <div><h3>{t('quickActions')}</h3><p>Frequently used tasks</p></div>
+            </div>
+            <div className="quick-action-grid">
+              {shortcuts.map((shortcut) => {
+                const Icon = shortcut.icon
+                return (
+                  <button type="button" className="quick-action" key={shortcut.page} onClick={() => {
+                    onNavigate(shortcut.page)
+                    window.setTimeout(() => window.dispatchEvent(new CustomEvent(`luxrent-open-${shortcut.page}`)), 0)
+                  }}>
+                    <span><Icon size={19} /></span>
+                    <strong>{t(shortcut.label)}</strong>
+                    <ChevronRight className="quick-chevron" size={16} />
+                  </button>
+                )
+              })}
+            </div>
+          </section>
+
+          <section className="panel returns-panel">
+            <div className="panel-heading">
+              <div><h3>{t('upcomingReturns')}</h3><p>Monday, 23 November Â· 3 vehicles</p></div>
+              <button type="button" className="text-link" onClick={() => onNavigate('rentals')}>{t('viewAll')}<ChevronRight size={15} /></button>
+            </div>
+            <div className="return-list">
+              {demoReturns.map((item, index) => (
+                <div className="return-row" key={item.vehicle}>
+                  <div className="return-time"><strong>{item.time}</strong><span>{t('returnTime')}</span></div>
+                  <div className="return-car"><span className={`car-mini car-mini-${index}`}><CarFront size={20} /></span><div><strong>{item.vehicle}</strong><span>{item.client}</span></div></div>
+                  <span className={`return-status ${index === 0 ? 'status-soon' : ''}`}><i />{item.state}</span>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section className="panel revenue-panel">
+            <div className="panel-heading">
+              <div><h3>{t('revenueOverview')}</h3><p>{t('sampleRevenue')} Â· MAD</p></div>
+              <button type="button" className="period-select" onClick={() => setRevenuePeriod((current) => current === 'week' ? 'month' : current === 'month' ? 'quarter' : 'week')}>
+                {revenuePeriod === 'week' ? t('thisWeek') : revenuePeriod === 'month' ? t('thisMonth') : t('thisQuarter')} <ChevronDown size={15} />
+              </button>
+            </div>
+            <div className="chart-wrap" role="img" aria-label="Demo weekly revenue chart">
+              <div className="chart-y-labels"><span>8k</span><span>6k</span><span>4k</span><span>2k</span><span>0</span></div>
+              <div className="chart">
+                <div className="chart-grid"><i /><i /><i /><i /><i /></div>
+                <svg viewBox="0 0 700 180" preserveAspectRatio="none" aria-hidden="true">
+                  <defs><linearGradient id="revenueFill" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor="#c2a36a" stopOpacity=".24" /><stop offset="100%" stopColor="#c2a36a" stopOpacity="0" /></linearGradient></defs>
+                  <path d="M0 142 C45 130 57 115 100 124 S158 145 200 104 S258 105 300 92 S357 111 400 76 S458 82 500 57 S558 75 600 39 S658 52 700 20 L700 180 L0 180Z" fill="url(#revenueFill)" />
+                  <path d="M0 142 C45 130 57 115 100 124 S158 145 200 104 S258 105 300 92 S357 111 400 76 S458 82 500 57 S558 75 600 39 S658 52 700 20" fill="none" stroke="#ad8d56" strokeWidth="3" vectorEffect="non-scaling-stroke" />
+                  <circle cx="600" cy="39" r="5" fill="#ad8d56" stroke="#fff" strokeWidth="3" vectorEffect="non-scaling-stroke" />
+                </svg>
+                <div className="chart-x-labels"><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span><span>Sun</span></div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <aside className="dashboard-secondary">
+          <section className="panel alerts-panel">
+            <div className="panel-heading">
+              <div><h3>{t('importantAlerts')}</h3><p>Items requiring attention</p></div>
+              <span className="alert-count">3</span>
+            </div>
+            <div className="alert-list">
+              {demoAlerts.map((alert) => {
+                const Icon = alert.icon
+                return (
+                  <article className="alert-item" key={alert.title}>
+                    <span className={`alert-icon alert-${alert.tone}`}><Icon size={17} /></span>
+                    <div><strong>{t(alert.title)}</strong><p>{alert.detail}</p></div>
+                  </article>
+                )
+              })}
+            </div>
+          </section>
+
+          <section className="panel activity-panel">
+            <div className="panel-heading">
+              <div><h3>{t('recentActivity')}</h3><p>Latest updates</p></div>
+              <button type="button" className="icon-quiet" aria-label={t('recentActivity')} onClick={() => onNavigate('rentals')}><ArrowUpRight size={17} /></button>
+            </div>
+            <div className="activity-list">
+              {demoActivity.map((activity) => {
+                const Icon = activity.icon
+                return (
+                  <article className="activity-item" key={activity.title}>
+                    <span className="activity-icon"><Icon size={16} /></span>
+                    <div className="activity-copy"><strong>{t(activity.title)}</strong><p>{activity.detail}</p></div>
+                    {activity.amount && <span className="activity-amount">{activity.amount}</span>}
+                  </article>
+                )
+              })}
+            </div>
+          </section>
+        </aside>
+      </div>
+    </div>
+  )
+}
+
+export default App
+===== agency references
+C:\Hep\desktop-app\src\backend\authContext.ts:3: export type AuthStatus = 'preview' | 'loading' | 'signedOut' | 'checkingAgency' | 'needsAgency' | 'ready' | 'error'
+C:\Hep\desktop-app\src\backend\authContext.ts:9: agencyId: string | null
+C:\Hep\desktop-app\src\backend\authContext.ts:14: createAgency: (name: string) => Promise<void>
+C:\Hep\desktop-app\src\backend\AuthGate.tsx:15: if (auth.status === 'loading' || auth.status === 'checkingAgency') {
+C:\Hep\desktop-app\src\backend\AuthGate.tsx:31: if (auth.status === 'needsAgency') return <AgencySetup />
+C:\Hep\desktop-app\src\backend\AuthGate.tsx:101: function AgencySetup() {
+C:\Hep\desktop-app\src\backend\AuthGate.tsx:113: await auth.createAgency(String(formData.get('agencyName') ?? ''))
+C:\Hep\desktop-app\src\backend\AuthGate.tsx:126: <h1>{t('authAgencyTitle')}</h1>
+C:\Hep\desktop-app\src\backend\AuthGate.tsx:127: <p className="auth-description">{t('authAgencyDescription')}</p>
+C:\Hep\desktop-app\src\backend\AuthGate.tsx:129: <label>{t('authAgencyName')}<input name="agencyName" required minLength={2} maxLength={120} /></label>
+C:\Hep\desktop-app\src\backend\AuthGate.tsx:132: {submitting ? t('authWorking') : t('authCreateAgency')}
+C:\Hep\desktop-app\src\backend\BackendAuthProvider.tsx:11: const [agencyId, setAgencyId] = useState<string | null>(null)
+C:\Hep\desktop-app\src\backend\BackendAuthProvider.tsx:27: setAgencyId(null)
+C:\Hep\desktop-app\src\backend\BackendAuthProvider.tsx:29: setStatus(nextSession ? 'checkingAgency' : 'signedOut')
+C:\Hep\desktop-app\src\backend\BackendAuthProvider.tsx:42: setStatus(data.session ? 'checkingAgency' : 'signedOut')
+C:\Hep\desktop-app\src\backend\BackendAuthProvider.tsx:66: .from('agency_memberships')
+C:\Hep\desktop-app\src\backend\BackendAuthProvider.tsx:67: .select('agency_id')
+C:\Hep\desktop-app\src\backend\BackendAuthProvider.tsx:77: const membership = data as { agency_id: string } | null
+C:\Hep\desktop-app\src\backend\BackendAuthProvider.tsx:78: setAgencyId(membership?.agency_id ?? null)
+C:\Hep\desktop-app\src\backend\BackendAuthProvider.tsx:79: setStatus(membership ? 'ready' : 'needsAgency')
+C:\Hep\desktop-app\src\backend\BackendAuthProvider.tsx:96: agencyId,
+C:\Hep\desktop-app\src\backend\BackendAuthProvider.tsx:123: createAgency: async (name) => {
+C:\Hep\desktop-app\src\backend\BackendAuthProvider.tsx:125: if (!session?.user.id) throw new Error('Sign in before creating an agency.')
+C:\Hep\desktop-app\src\backend\BackendAuthProvider.tsx:127: const { data, error: agencyError } = await client.rpc('create_agency', { p_name: name.trim() })
+C:\Hep\desktop-app\src\backend\BackendAuthProvider.tsx:128: if (agencyError) throw agencyError
+C:\Hep\desktop-app\src\backend\BackendAuthProvider.tsx:129: if (!data) throw new Error('The agency was created without returning an agency ID.')
+C:\Hep\desktop-app\src\backend\BackendAuthProvider.tsx:130: setAgencyId(data)
+C:\Hep\desktop-app\src\backend\BackendAuthProvider.tsx:148: }), [agencyId, error, session, status])
+C:\Hep\desktop-app\src\backend\clientsService.ts:21: export async function listClients(agencyId: string) {
+C:\Hep\desktop-app\src\backend\clientsService.ts:26: .eq('agency_id', agencyId)
+C:\Hep\desktop-app\src\backend\clientsService.ts:33: export async function createClient(agencyId: string, input: NewClientInput) {
+C:\Hep\desktop-app\src\backend\clientsService.ts:37: .insert({ agency_id: agencyId, ...input })
+C:\Hep\desktop-app\src\features\clients\ClientsPage.tsx:41: const agencyId = auth.agencyId
+C:\Hep\desktop-app\src\features\clients\ClientsPage.tsx:54: if (isPreview || !agencyId) return
+C:\Hep\desktop-app\src\features\clients\ClientsPage.tsx:58: listClients(agencyId)
+C:\Hep\desktop-app\src\features\clients\ClientsPage.tsx:72: }, [agencyId, isPreview])
+C:\Hep\desktop-app\src\features\clients\ClientsPage.tsx:131: if (!agencyId) throw new Error('No agency is linked to this account.')
+C:\Hep\desktop-app\src\features\clients\ClientsPage.tsx:132: const row = await createClient(agencyId, { full_name: name, email, phone, city: city || null })
+C:\Hep\desktop-app\src\features\documents\DocumentsPage.tsx:364: return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeDocumentHtml(title)}</title><style>body{font-family:Arial,sans-serif;color:#25282b;margin:0;padding:36px}.letterhead{display:flex;justify-content:space-between;border-bottom:2px solid #c2a36a;padding-bottom:18px}.brand{font-family:Georgia,serif;font-size:26px}.tag{color:#786849;font-size:11px;letter-spacing:2px}.content{margin-top:28px}.demo{border:1px solid #eadfc9;background:#fbf7ef;color:#786849;padding:10px;margin:18px 0;font-size:12px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.field{border-bottom:1px solid #ddd;padding:10px 0}.signatures{display:grid;grid-template-columns:1fr 1fr;gap:40px;margin-top:50px}.signature{border-top:1px solid #777;padding-top:8px}@media print{.demo{background:#fff}}</style></head><body><div class="letterhead"><div><div class="brand">LuxRent</div><div class="tag">RENTAL MANAGEMENT</div></div><div>${escapeDocumentHtml(today)}</div></div><div class="content"><h1>${escapeDocumentHtml(title)}</h1><div class="demo">DEMO PREVIEW — Not an operational or signed document.</div><div class="grid"><div class="field"><strong>${escapeDocumentHtml(t('printClient'))}</strong><br>${escapeDocumentHtml(values.client)}</div><div class="field"><strong>${escapeDocumentHtml(t('printVehicle'))}</strong><br>${escapeDocumentHtml(values.vehicle)}</div><div class="field"><strong>${escapeDocumentHtml(t('documentReference'))}</strong><br>${escapeDocumentHtml(values.reference)}</div>${detailRows}</div><div class="signatures"><div class="signature">${escapeDocumentHtml(t('agency'))}</div><div class="signature">${escapeDocumentHtml(t('printClient'))}</div></div></div></body></html>`
+C:\Hep\desktop-app\src\features\reservations\ReservationsPage.tsx:45: const agencyId = auth.agencyId
+C:\Hep\desktop-app\src\features\reservations\ReservationsPage.tsx:66: if (!agencyId) return
+C:\Hep\desktop-app\src\features\reservations\ReservationsPage.tsx:74: .eq('agency_id', agencyId)
+C:\Hep\desktop-app\src\features\reservations\ReservationsPage.tsx:80: .eq('agency_id', agencyId),
+C:\Hep\desktop-app\src\features\reservations\ReservationsPage.tsx:81: listClients(agencyId),
+C:\Hep\desktop-app\src\features\reservations\ReservationsPage.tsx:107: }, [agencyId])
+C:\Hep\desktop-app\src\features\reservations\ReservationsPage.tsx:145: if (!agencyId) {
+C:\Hep\desktop-app\src\features\reservations\ReservationsPage.tsx:146: setFormError('No agency is linked to this account.')
+C:\Hep\desktop-app\src\features\reservations\ReservationsPage.tsx:172: agency_id: agencyId,
+C:\Hep\desktop-app\src\features\reservations\ReservationsPage.tsx:196: if (!agencyId) return
+C:\Hep\desktop-app\src\features\reservations\ReservationsPage.tsx:203: .eq('agency_id', agencyId)
+C:\Hep\desktop-app\src\features\vehicles\VehiclesPage.tsx:27: agency_id: string
+C:\Hep\desktop-app\src\features\vehicles\VehiclesPage.tsx:46: agencyId: string
+C:\Hep\desktop-app\src\features\vehicles\VehiclesPage.tsx:49: export default function VehiclesPage({ t, agencyId }: VehiclesPageProps) {
+C:\Hep\desktop-app\src\features\vehicles\VehiclesPage.tsx:68: if (!agencyId || !isSupabaseConfigured()) return
+C:\Hep\desktop-app\src\features\vehicles\VehiclesPage.tsx:77: .eq('agency_id', agencyId)
+C:\Hep\desktop-app\src\features\vehicles\VehiclesPage.tsx:108: }, [agencyId, statusFilter, showArchived])
+C:\Hep\desktop-app\src\features\vehicles\VehiclesPage.tsx:135: const filePath = `${agencyId}/${crypto.randomUUID()}.${extension}`
+C:\Hep\desktop-app\src\features\vehicles\VehiclesPage.tsx:159: if (!agencyId) {
+C:\Hep\desktop-app\src\features\vehicles\VehiclesPage.tsx:160: setError('Missing agency ID.')
+C:\Hep\desktop-app\src\features\vehicles\VehiclesPage.tsx:209: agency_id: agencyId,
+C:\Hep\desktop-app\src\features\vehicles\VehiclesPage.tsx:232: .eq('agency_id', agencyId)
+C:\Hep\desktop-app\src\features\vehicles\VehiclesPage.tsx:239: ? 'A vehicle with this registration number already exists in this agency.'
+C:\Hep\desktop-app\src\features\vehicles\VehiclesPage.tsx:260: ? 'A vehicle with this registration number already exists in this agency.'
+C:\Hep\desktop-app\src\features\vehicles\VehiclesPage.tsx:289: .eq('agency_id', agencyId)
+C:\Hep\desktop-app\src\features\vehicles\VehiclesPage.tsx:330: .eq('agency_id', agencyId)
+C:\Hep\desktop-app\src\App.tsx:82: const [activeAgencyId, setActiveAgencyId] = useState('')
+C:\Hep\desktop-app\src\App.tsx:83: const [agencyLoading, setAgencyLoading] = useState(true)
+C:\Hep\desktop-app\src\App.tsx:84: const [agencyError, setAgencyError] = useState('')
+C:\Hep\desktop-app\src\App.tsx:95: const loadAgency = async () => {
+C:\Hep\desktop-app\src\App.tsx:97: setAgencyLoading(false)
+C:\Hep\desktop-app\src\App.tsx:110: if (!cancelled) setAgencyLoading(false)
+C:\Hep\desktop-app\src\App.tsx:115: .from('agency_memberships')
+C:\Hep\desktop-app\src\App.tsx:116: .select('agency_id')
+C:\Hep\desktop-app\src\App.tsx:125: setActiveAgencyId(data?.agency_id ?? '')
+C:\Hep\desktop-app\src\App.tsx:129: setAgencyError(err instanceof Error ? err.message : 'Failed to load agency.')
+C:\Hep\desktop-app\src\App.tsx:133: setAgencyLoading(false)
+C:\Hep\desktop-app\src\App.tsx:138: void loadAgency()
+C:\Hep\desktop-app\src\App.tsx:250: <Dashboard t={t} onNavigate={setActivePage} agencyId={activeAgencyId} />
+C:\Hep\desktop-app\src\App.tsx:254: agencyLoading ? (
+C:\Hep\desktop-app\src\App.tsx:255: <p>Loading agency...</p>
+C:\Hep\desktop-app\src\App.tsx:256: ) : agencyError ? (
+C:\Hep\desktop-app\src\App.tsx:257: <p className="client-form-error" role="alert">{agencyError}</p>
+C:\Hep\desktop-app\src\App.tsx:258: ) : activeAgencyId ? (
+C:\Hep\desktop-app\src\App.tsx:259: <VehiclesPage t={t} agencyId={activeAgencyId} />
+C:\Hep\desktop-app\src\App.tsx:261: <p className="client-form-error" role="alert">No agency membership found for this user.</p>
+C:\Hep\desktop-app\src\App.tsx:298: agencyId,
+C:\Hep\desktop-app\src\App.tsx:302: agencyId: string
+C:\Hep\desktop-app\src\App.tsx:307: if (!agencyId || !isSupabaseConfigured()) return
+C:\Hep\desktop-app\src\App.tsx:313: .eq('agency_id', agencyId)
+C:\Hep\desktop-app\src\App.tsx:319: }, [agencyId])
+C:\Hep\desktop-app\src\i18n.ts:66: agency: 'Agency',
+C:\Hep\desktop-app\src\i18n.ts:131: settingsCurrency: 'Agency currency',
+C:\Hep\desktop-app\src\i18n.ts:140: settingsRole_ownerDescription: 'Full agency access and owner-level controls.',
+C:\Hep\desktop-app\src\i18n.ts:144: settingsRole_employeeDescription: 'Day-to-day work access assigned by the agency owner.',
+C:\Hep\desktop-app\src\i18n.ts:174: authDescription: 'Use your shared LuxRent account to access your agency workspace.',
+C:\Hep\desktop-app\src\i18n.ts:180: authAccountCreated: 'Account created. Setting up your agency…',
+C:\Hep\desktop-app\src\i18n.ts:186: authAgencyTitle: 'Set up your agency',
+C:\Hep\desktop-app\src\i18n.ts:187: authAgencyDescription: 'Create the shared workspace that will hold your agency’s clients, vehicles and bookings.',
+C:\Hep\desktop-app\src\i18n.ts:188: authAgencyName: 'Agency name',
+C:\Hep\desktop-app\src\i18n.ts:189: authCreateAgency: 'Create agency workspace',
+C:\Hep\desktop-app\src\i18n.ts:192: dashboardEmpty: 'Your agency overview will appear here once operations are configured.',
+C:\Hep\desktop-app\src\i18n.ts:497: agency: 'Agence',
+C:\Hep\desktop-app\src\i18n.ts:617: authAgencyTitle: 'Configurer votre agence',
+C:\Hep\desktop-app\src\i18n.ts:618: authAgencyDescription: 'Créez l’espace partagé qui contiendra les clients, véhicules et réservations de votre agence.',
+C:\Hep\desktop-app\src\i18n.ts:619: authAgencyName: 'Nom de l’agence',
+C:\Hep\desktop-app\src\i18n.ts:620: authCreateAgency: 'Créer l’espace agence',
+C:\Hep\desktop-app\src\i18n.ts:928: agency: 'الوكالة',
+C:\Hep\desktop-app\src\i18n.ts:1049: authAgencyTitle: 'إعداد وكالتك',
+C:\Hep\desktop-app\src\i18n.ts:1050: authAgencyDescription: 'أنشئ مساحة العمل المشتركة لعملاء وكالتك ومركباتها وحجوزاتها.',
+C:\Hep\desktop-app\src\i18n.ts:1051: authAgencyName: 'اسم الوكالة',
+C:\Hep\desktop-app\src\i18n.ts:1052: authCreateAgency: 'إنشاء مساحة الوكالة',

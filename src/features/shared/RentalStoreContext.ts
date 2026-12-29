@@ -8,6 +8,12 @@ export type RentalStore = {
   updateRental: (id: number, update: (rental: Rental) => Rental) => void
   completeRental: (id: number, completed: Rental) => void
   addTransaction: (id: number, transaction: Omit<PaymentTransaction, 'id'>) => void
+  /** New: true while the first load from Supabase runs. */
+  loading?: boolean
+  /** New: last Supabase error ('' when fine). */
+  error?: string
+  /** New: reload rentals from Supabase. */
+  refresh?: () => Promise<void>
 }
 
 export const RentalStoreContext = createContext<RentalStore | null>(null)

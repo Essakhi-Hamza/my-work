@@ -1,41 +1,74 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Bell, Check, Clock3, Mail, MessageCircle, Search, ShieldAlert } from 'lucide-react'
-import { getRentalOutstanding } from '../rentals/rentalFinance'
-import { useRentalStore } from '../shared/RentalStoreContext'
+import { useEffect, useState } from 'react'
+import { Bell, Check, Clock3, Mail, MessageCircle, Search } from 'lucide-react'
+import { useBackendAuth } from '../../backend/authContext'
+import { listNotificationEvents, markNotificationRead, markAllNotificationEventsRead } from '../../backend/notificationsService'
 
 type Props = { t: (key: string) => string; language: string; onNavigate: (page: string) => void }
-type NotificationKind = 'overdue' | 'dueSoon' | 'balance'
+type NotificationKind = 'overdue' | 'dueSoon' | 'balance' | 'payment_due' | 'document_expiry'
 
 export default function NotificationsPage({ t, language, onNavigate }: Props) {
-  const { rentals } = useRentalStore()
+  const auth = useBackendAuth()
+  const agencyId = auth.agencyId
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<'all' | 'unread'>('all')
-  const [readIds, setReadIds] = useState<string[]>(loadReadNotifications)
-  const [now, setNow] = useState(() => Date.now())
+  const [readIds, setReadIds] = useState<string[]>([])
+  const [, setNow] = useState(() => Date.now())
+  const [notificationsFromSupabase, setNotificationsFromSupabase] = useState<
+    Array<{
+      id: string
+      kind: NotificationKind
+      rentalId: number
+      client: string
+      vehicle: string
+      detail: string
+      date: string
+    }>
+  >([])
   const locale = language === 'ar' ? 'ar-MA' : language === 'fr' ? 'fr-FR' : 'en-GB'
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 60_000)
     return () => window.clearInterval(timer)
   }, [])
+
+  // Track read notification IDs in Supabase when agency is available
   useEffect(() => {
-    localStorage.setItem('luxrent-preview-read-notifications', JSON.stringify(readIds))
-  }, [readIds])
-  const notifications = useMemo(() => {
-    return rentals.flatMap((rental) => {
-      const timeLeft = new Date(rental.returnAt).getTime() - now
-      const items: { id: string; kind: NotificationKind; rentalId: number; client: string; vehicle: string; detail: string; date: string }[] = []
-      if (timeLeft < 0) {
-        items.push({ id: `overdue-${rental.id}`, kind: 'overdue', rentalId: rental.id, client: rental.client, vehicle: rental.vehicle, detail: t('notificationOverdueDetail'), date: rental.returnAt })
-      } else if (timeLeft <= 6 * 3_600_000) {
-        items.push({ id: `due-${rental.id}`, kind: 'dueSoon', rentalId: rental.id, client: rental.client, vehicle: rental.vehicle, detail: t('notificationDueDetail'), date: rental.returnAt })
+    if (!agencyId || readIds.length === 0) return
+    void (async () => {
+      for (const id of readIds) {
+        try {
+          await markNotificationRead(id, agencyId)
+        } catch {
+          // Ignore individual read failures
+        }
       }
-      const outstanding = getRentalOutstanding(rental)
-      if (outstanding > 0) {
-        items.push({ id: `balance-${rental.id}`, kind: 'balance', rentalId: rental.id, client: rental.client, vehicle: rental.vehicle, detail: `${new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(outstanding)} MAD`, date: rental.startAt })
+    })()
+  }, [agencyId, readIds])
+
+  // Fetch notifications from Supabase when agencyId changes
+  useEffect(() => {
+    if (!agencyId) return
+    ;(async () => {
+      try {
+        const events = await listNotificationEvents(agencyId)
+        // Transform Supabase events to match the UI format
+        const transformed = events.map((event) => ({
+          id: event.id,
+          kind: event.event_type as NotificationKind,
+          rentalId: event.booking_id ? Number(event.booking_id.split('-')[1] || parseInt(event.id.slice(-4))) : parseInt(event.id.slice(-4)),
+          client: event.clients?.full_name || 'Unknown',
+          vehicle: event.fleet_bookings?.vehicles?.registration_number || 'Unknown vehicle',
+          detail: event.event_type,
+          date: event.created_at,
+        }))
+        setNotificationsFromSupabase(transformed)
+      } catch (error) {
+        console.error('Failed to fetch notifications:', error)
+        setNotificationsFromSupabase([])
       }
-      return items
-    }).sort((first, second) => first.date.localeCompare(second.date))
-  }, [locale, now, rentals, t])
+    })()
+  }, [agencyId])
+
+  const notifications = notificationsFromSupabase.length > 0 ? notificationsFromSupabase : []
   const normalizedQuery = query.trim().toLocaleLowerCase()
   const filtered = notifications.filter((notification) =>
     (filter === 'all' || !readIds.includes(notification.id)) &&
@@ -43,8 +76,27 @@ export default function NotificationsPage({ t, language, onNavigate }: Props) {
       .some((value) => value.toLocaleLowerCase().includes(normalizedQuery))),
   )
 
-  const markRead = (id: string) => setReadIds((current) => current.includes(id) ? current : [...current, id])
-  const markAllRead = () => setReadIds((current) => [...new Set([...current, ...notifications.map((item) => item.id)])])
+  const markRead = async (id: string) => {
+    setReadIds((current) => current.includes(id) ? current : [...current, id])
+    if (agencyId) {
+      try {
+        await markNotificationRead(id, agencyId)
+      } catch {
+        // Ignore read failures
+      }
+    }
+  }
+  const markAllRead = async () => {
+    const next = [...new Set([...readIds, ...notifications.map((item) => item.id)])]
+    setReadIds(next)
+    if (agencyId) {
+      try {
+        await markAllNotificationEventsRead(agencyId)
+      } catch {
+        // Ignore read failures
+      }
+    }
+  }
   const formatDate = (value: string) => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
   const unreadCount = notifications.filter((item) => !readIds.includes(item.id)).length
 
@@ -54,8 +106,6 @@ export default function NotificationsPage({ t, language, onNavigate }: Props) {
         <div><p className="section-kicker">LUXRENT</p><h2>{t('notificationsTitle')}</h2><p>{t('notificationsSubtitle')}</p></div>
         <button type="button" className="secondary-action" onClick={markAllRead} disabled={!unreadCount}><Check size={17} />{t('markAllRead')}</button>
       </div>
-
-      <div className="clients-demo-notice"><ShieldAlert size={18} /><div><strong>{t('demoTag')}</strong><span>{t('notificationsDemoNotice')}</span></div></div>
 
       <section className="notification-policy-grid">
         <article className="notification-policy-card">
@@ -107,15 +157,4 @@ export default function NotificationsPage({ t, language, onNavigate }: Props) {
   )
 }
 
-function loadReadNotifications(): string[] {
-  try {
-    const stored = localStorage.getItem('luxrent-preview-read-notifications')
-    if (stored) {
-      const parsed = JSON.parse(stored)
-      if (Array.isArray(parsed)) return parsed.filter((id): id is string => typeof id === 'string')
-    }
-  } catch {
-    // Keep notifications unread if browser storage is unavailable or invalid.
-  }
-  return []
-}
+

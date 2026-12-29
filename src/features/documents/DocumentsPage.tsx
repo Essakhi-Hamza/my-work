@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { FileText, Plus, Search, ShieldAlert, Trash2, Upload, X } from 'lucide-react'
+import { useBackendAuth } from '../../backend/authContext'
+import { getSupabaseClient } from '../../backend/supabaseClient'
 
 type DocumentType =
   | 'identity'
@@ -13,6 +15,7 @@ type DocumentType =
 
 type DocumentRecord = {
   id: number
+  agency_id: string
   type: DocumentType
   owner: string
   reference: string
@@ -36,7 +39,9 @@ type DocumentTemplate = (typeof templates)[number]
 type Props = { t: (key: string) => string; language: string }
 
 export default function DocumentsPage({ t, language }: Props) {
-  const [records, setRecords] = useState<DocumentRecord[]>(loadDocumentPreview)
+  const auth = useBackendAuth()
+  const agencyId = auth.agencyId
+  const [records, setRecords] = useState<DocumentRecord[]>([])
   const [query, setQuery] = useState('')
   const [typeFilter, setTypeFilter] = useState<'all' | DocumentType>('all')
   const [selectedId, setSelectedId] = useState<number | null>(null)
@@ -47,9 +52,27 @@ export default function DocumentsPage({ t, language }: Props) {
   const previewFrame = useRef<HTMLIFrameElement>(null)
   const printForm = useRef<HTMLFormElement>(null)
   const [error, setError] = useState('')
+
+  // Fetch documents from Supabase, scoped to the current agency
   useEffect(() => {
-    localStorage.setItem('luxrent-preview-documents', JSON.stringify(records))
-  }, [records])
+    if (!agencyId) return
+    ;(async () => {
+      try {
+        const supabase = await getSupabaseClient()
+        const { data, error } = await supabase
+          .from('documents')
+          .select('*')
+          .eq('agency_id', agencyId)
+          .order('created_at', { ascending: false })
+        if (error) throw error
+        setRecords(data as DocumentRecord[])
+      } catch (err) {
+        console.error('Failed to fetch documents:', err)
+        setRecords([])
+      }
+    })()
+  }, [agencyId])
+
   const selectedRecord = records.find((record) => record.id === selectedId)
   const locale = language === 'ar' ? 'ar-MA' : language === 'fr' ? 'fr-FR' : 'en-GB'
 
@@ -62,7 +85,7 @@ export default function DocumentsPage({ t, language }: Props) {
     )
   }, [query, records, t, typeFilter])
 
-  const addRecord = (event: FormEvent<HTMLFormElement>) => {
+  const addRecord = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const data = new FormData(event.currentTarget)
     const owner = String(data.get('owner') ?? '').trim()
@@ -74,11 +97,19 @@ export default function DocumentsPage({ t, language }: Props) {
       return
     }
 
-    const record = { id: Date.now(), type, owner, reference, expiresOn }
-    setRecords((current) => [record, ...current])
-    setQuery('')
-    setTypeFilter('all')
-    setSelectedId(record.id)
+    try {
+      const supabase = await getSupabaseClient()
+      const { data, error } = await supabase.from('documents').insert({ agency_id: agencyId, type, owner, reference, expiresOn }).select().single()
+      if (error) throw error
+      
+      setRecords((current) => [data as DocumentRecord, ...current])
+      setQuery('')
+      setTypeFilter('all')
+      setSelectedId(data.id)
+    } catch (err) {
+      console.error('Failed to add document:', err)
+      setError(t('documentRecordRequired'))
+    }
     setIsAdding(false)
     setError('')
   }
@@ -88,15 +119,40 @@ export default function DocumentsPage({ t, language }: Props) {
     return new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }).format(new Date(`${date}T12:00:00`))
   }
 
-  const deleteSelectedRecord = () => {
-    if (!selectedRecord) return
-    if (!window.confirm(t('deleteDocumentConfirm'))) return
+  const deleteSelectedRecord = async () => {
+    if (!selectedRecord || !agencyId) return
+    if (!window.confirm(t('deleteDocument'))) return
+    try {
+      const supabase = await getSupabaseClient()
+      const { error } = await supabase
+        .from('documents')
+        .delete()
+        .eq('id', selectedRecord.id)
+        .eq('agency_id', agencyId)
+      if (error) throw error
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('documentRecordRequired'))
+      return
+    }
     setRecords((current) => current.filter((record) => record.id !== selectedRecord.id))
     setSelectedId(null)
   }
 
-  const deleteRecord = (recordId: number) => {
+  const deleteRecord = async (recordId: number) => {
+    if (!agencyId) return
     if (!window.confirm(t('deleteDocumentConfirm'))) return
+    try {
+      const supabase = await getSupabaseClient()
+      const { error } = await supabase
+        .from('documents')
+        .delete()
+        .eq('id', recordId)
+        .eq('agency_id', agencyId)
+      if (error) throw error
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('documentRecordRequired'))
+      return
+    }
     setRecords((current) => current.filter((record) => record.id !== recordId))
   }
 
@@ -124,8 +180,8 @@ export default function DocumentsPage({ t, language }: Props) {
     setPrintError('')
   }
 
-  const saveTemplateRecord = () => {
-    if (!printTemplate || !printForm.current) return
+  const saveTemplateRecord = async () => {
+    if (!printTemplate || !printForm.current || !agencyId) return
     const data = new FormData(printForm.current)
     const client = String(data.get('client') ?? '').trim()
     const vehicle = String(data.get('vehicle') ?? '').trim()
@@ -135,14 +191,19 @@ export default function DocumentsPage({ t, language }: Props) {
       return
     }
     const owner = vehicle ? `${client} · ${vehicle}` : client
-    const record: DocumentRecord = {
-      id: Date.now(),
-      type: printTemplate,
-      owner,
-      reference,
-      expiresOn: String(data.get('expiryDate') ?? ''),
+    try {
+      const supabase = await getSupabaseClient()
+      const { data: inserted, error } = await supabase
+        .from('documents')
+        .insert({ agency_id: agencyId, type: printTemplate, owner, reference, expiresOn: String(data.get('expiryDate') ?? '') })
+        .select()
+        .single()
+      if (error) throw error
+      setRecords((current) => [inserted as DocumentRecord, ...current])
+    } catch (err) {
+      setPrintError(err instanceof Error ? err.message : t('documentPrintRequired'))
+      return
     }
-    setRecords((current) => [record, ...current])
     setTypeFilter('all')
     setQuery('')
     setPrintTemplate(null)
@@ -162,11 +223,6 @@ export default function DocumentsPage({ t, language }: Props) {
             <Plus size={18} />{t('addDocumentRecord')}
           </button>
         )}
-      </div>
-
-      <div className="clients-demo-notice">
-        <ShieldAlert size={18} />
-        <div><strong>{t('demoTag')}</strong><span>{t('documentsDemoNotice')}</span></div>
       </div>
 
       <section className="panel document-templates">
@@ -244,7 +300,7 @@ export default function DocumentsPage({ t, language }: Props) {
       {isAdding && (
         <div className="client-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setIsAdding(false) }}>
           <section className="client-modal" role="dialog" aria-modal="true" aria-labelledby="add-document-title">
-            <div className="client-modal-heading"><div><p className="section-kicker">{t('demoTag')}</p><h3 id="add-document-title">{t('addDocumentRecordTitle')}</h3></div><button type="button" className="icon-quiet" onClick={() => setIsAdding(false)} aria-label={t('close')}><X size={19} /></button></div>
+            <div className="client-modal-heading"><div><p className="section-kicker">LUXRENT</p><h3 id="add-document-title">{t('addDocumentRecordTitle')}</h3></div><button type="button" className="icon-quiet" onClick={() => setIsAdding(false)} aria-label={t('close')}><X size={19} /></button></div>
             <p className="client-modal-note">{t('documentRecordDemoNote')}</p>
             <form onSubmit={addRecord}>
               <label>{t('documentType')}<select name="type" defaultValue="identity">{documentTypes.map((type) => <option value={type} key={type}>{t(`documentType_${type}`)}</option>)}</select></label>
@@ -327,30 +383,6 @@ export default function DocumentsPage({ t, language }: Props) {
   )
 }
 
-function createDemoRecords(): DocumentRecord[] {
-  return [
-    { id: 1, type: 'identity', owner: 'Sarah El Amrani', reference: 'Demo client record', expiresOn: addDays(180) },
-    { id: 2, type: 'license', owner: 'Youssef Benali', reference: 'Demo client record', expiresOn: addDays(8) },
-    { id: 3, type: 'insurance', owner: 'BMW X3', reference: 'Demo vehicle record', expiresOn: addDays(12) },
-    { id: 4, type: 'inspection', owner: 'Dacia Duster', reference: 'Demo vehicle record', expiresOn: addDays(-10) },
-    { id: 5, type: 'contract', owner: 'Nadia Karim · Range Rover Evoque', reference: 'Demo rental record', expiresOn: '' },
-    { id: 6, type: 'receipt', owner: 'Omar Haddad · Dacia Duster', reference: 'Demo rental record', expiresOn: '' },
-  ]
-}
-
-function loadDocumentPreview(): DocumentRecord[] {
-  try {
-    const stored = localStorage.getItem('luxrent-preview-documents')
-    if (stored) {
-      const parsed = JSON.parse(stored)
-      if (Array.isArray(parsed)) return parsed as DocumentRecord[]
-    }
-  } catch {
-    // Keep labeled demo records if browser storage is unavailable or invalid.
-  }
-  return createDemoRecords()
-}
-
 function buildDocumentPreview(template: DocumentTemplate, t: (key: string) => string, values: Record<string, string>) {
   const title = t(`documentTemplate_${template}`)
   const today = new Intl.DateTimeFormat(document.documentElement.lang || 'fr', { dateStyle: 'long' }).format(new Date())
@@ -361,7 +393,7 @@ function buildDocumentPreview(template: DocumentTemplate, t: (key: string) => st
       : template === 'returnInspection'
         ? `<div class="field"><strong>${escapeDocumentHtml(t('printMileage'))}</strong><br>${escapeDocumentHtml(values.mileage || '0')} km</div><div class="field"><strong>${escapeDocumentHtml(t('printFuel'))}</strong><br>${escapeDocumentHtml(values.fuel || '0')}%</div><div class="field"><strong>${escapeDocumentHtml(t('printDamages'))}</strong><br>${escapeDocumentHtml(values.damages || '—')}</div><div class="field"><strong>${escapeDocumentHtml(t('returnDateTime'))}</strong><br>${escapeDocumentHtml(formatPrintDate(values.returnDate, document.documentElement.lang))}</div>`
         : `<div class="field"><strong>${escapeDocumentHtml(t('documentType'))}</strong><br>${escapeDocumentHtml(t(`documentType_${template}`))}</div><div class="field"><strong>${escapeDocumentHtml(t('documentStatus'))}</strong><br>${escapeDocumentHtml(t('demoTag'))}</div>`
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeDocumentHtml(title)}</title><style>body{font-family:Arial,sans-serif;color:#25282b;margin:0;padding:36px}.letterhead{display:flex;justify-content:space-between;border-bottom:2px solid #c2a36a;padding-bottom:18px}.brand{font-family:Georgia,serif;font-size:26px}.tag{color:#786849;font-size:11px;letter-spacing:2px}.content{margin-top:28px}.demo{border:1px solid #eadfc9;background:#fbf7ef;color:#786849;padding:10px;margin:18px 0;font-size:12px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.field{border-bottom:1px solid #ddd;padding:10px 0}.signatures{display:grid;grid-template-columns:1fr 1fr;gap:40px;margin-top:50px}.signature{border-top:1px solid #777;padding-top:8px}@media print{.demo{background:#fff}}</style></head><body><div class="letterhead"><div><div class="brand">LuxRent</div><div class="tag">RENTAL MANAGEMENT</div></div><div>${escapeDocumentHtml(today)}</div></div><div class="content"><h1>${escapeDocumentHtml(title)}</h1><div class="demo">DEMO PREVIEW — Not an operational or signed document.</div><div class="grid"><div class="field"><strong>${escapeDocumentHtml(t('printClient'))}</strong><br>${escapeDocumentHtml(values.client)}</div><div class="field"><strong>${escapeDocumentHtml(t('printVehicle'))}</strong><br>${escapeDocumentHtml(values.vehicle)}</div><div class="field"><strong>${escapeDocumentHtml(t('documentReference'))}</strong><br>${escapeDocumentHtml(values.reference)}</div>${detailRows}</div><div class="signatures"><div class="signature">${escapeDocumentHtml(t('agency'))}</div><div class="signature">${escapeDocumentHtml(t('printClient'))}</div></div></div></body></html>`
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeDocumentHtml(title)}</title><style>body{font-family:Arial,sans-serif;color:#25282b;margin:0;padding:36px}.letterhead{display:flex;justify-content:space-between;border-bottom:2px solid #c2a36a;padding-bottom:18px}.brand{font-family:Georgia,serif;font-size:26px}.tag{color:#786849;font-size:11px;letter-spacing:2px}.content{margin-top:28px}.demo{border:1px solid #eadfc9;background:#fbf7ef;color:#786849;padding:10px;margin:18px 0;font-size:12px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.field{border-bottom:1px solid #ddd;padding:10px 0}.signatures{display:grid;grid-template-columns:1fr 1fr;gap:40px;margin-top:50px}.signature{border-top:1px solid #777;padding-top:8px}@media print{.demo{background:#fff}}</style></head><body><div class="letterhead"><div><div class="brand">LuxRent</div><div class="tag">RENTAL MANAGEMENT</div></div><div>${escapeDocumentHtml(today)}</div></div><div class="content"><h1>${escapeDocumentHtml(title)}</h1><div class="demo">${escapeDocumentHtml(t('documentPreviewDraft'))}</div><div class="grid"><div class="field"><strong>${escapeDocumentHtml(t('printClient'))}</strong><br>${escapeDocumentHtml(values.client)}</div><div class="field"><strong>${escapeDocumentHtml(t('printVehicle'))}</strong><br>${escapeDocumentHtml(values.vehicle)}</div><div class="field"><strong>${escapeDocumentHtml(t('documentReference'))}</strong><br>${escapeDocumentHtml(values.reference)}</div>${detailRows}</div><div class="signatures"><div class="signature">${escapeDocumentHtml(t('agency'))}</div><div class="signature">${escapeDocumentHtml(t('printClient'))}</div></div></div></body></html>`
 }
 
 function escapeDocumentHtml(value: string) {
@@ -381,12 +413,6 @@ function formatPrintDate(value: string | undefined, language: string) {
     dateStyle: 'medium',
     timeStyle: value.includes('T') ? 'short' : undefined,
   }).format(date)
-}
-
-function addDays(days: number) {
-  const date = new Date()
-  date.setDate(date.getDate() + days)
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 }
 
 function getExpiryStatus(expiresOn: string): 'expired' | 'soon' | 'current' | null {
