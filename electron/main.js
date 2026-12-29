@@ -427,20 +427,6 @@ function setupAutoUpdater() {
 
   autoUpdater.on('update-downloaded', (info) => {
     console.log('LuxRent update downloaded:', info.version)
-
-    void dialog.showMessageBox({
-      type: 'info',
-      title: 'LuxRent update ready',
-      message: `Version ${info.version} is ready to install.`,
-      detail: 'Restart LuxRent now to install the update, or choose Later to install when you quit.',
-      buttons: ['Restart and install', 'Later'],
-      defaultId: 0,
-      cancelId: 1,
-    }).then(({ response }) => {
-      if (response === 0) autoUpdater.quitAndInstall(false, true)
-    }).catch((error) => {
-      console.error('LuxRent update prompt failed:', error)
-    })
   })
 
   autoUpdater.checkForUpdates().catch((error) => {
