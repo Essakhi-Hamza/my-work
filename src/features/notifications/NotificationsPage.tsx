@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Bell, Check, Clock3, Mail, MessageCircle, Search, ShieldAlert } from 'lucide-react'
+import { Bell, Check, Clock3, Mail, MessageCircle, Search } from 'lucide-react'
 import { useBackendAuth } from '../../backend/authContext'
 import { listNotificationEvents, markNotificationRead, markAllNotificationEventsRead } from '../../backend/notificationsService'
 
@@ -106,8 +106,6 @@ export default function NotificationsPage({ t, language, onNavigate }: Props) {
         <div><p className="section-kicker">LUXRENT</p><h2>{t('notificationsTitle')}</h2><p>{t('notificationsSubtitle')}</p></div>
         <button type="button" className="secondary-action" onClick={markAllRead} disabled={!unreadCount}><Check size={17} />{t('markAllRead')}</button>
       </div>
-
-      <div className="clients-demo-notice"><ShieldAlert size={18} /><div><strong>{t('demoTag')}</strong><span>{t('notificationsDemoNotice')}</span></div></div>
 
       <section className="notification-policy-grid">
         <article className="notification-policy-card">

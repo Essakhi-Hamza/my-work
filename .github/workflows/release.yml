@@ -26,7 +26,17 @@ jobs:
         run: npm ci
 
       - name: Build the app
-        run: npm run build
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:VITE_SUPABASE_URL)) {
+            throw "The VITE_SUPABASE_URL Actions secret is required for release builds."
+          }
+          if ([string]::IsNullOrWhiteSpace($env:VITE_SUPABASE_PUBLISHABLE_KEY)) {
+            throw "The VITE_SUPABASE_PUBLISHABLE_KEY Actions secret is required for release builds."
+          }
+          npm run build
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
 
       - name: Package and publish Windows release
         run: npx electron-builder --win nsis --publish always

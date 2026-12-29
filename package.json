@@ -1,7 +1,7 @@
 {
   "name": "desktop-app",
   "private": true,
-  "version": "1.0.8",
+  "version": "1.0.9",
   "type": "module",
   "main": "electron/main.js",
   "scripts": {
@@ -19,6 +19,7 @@
   "dependencies": {
     "@supabase/supabase-js": "^2.119.2",
     "electron-updater": "^6.8.11",
+    "exceljs": "^4.4.0",
     "i18next": "^27.2.5",
     "lucide-react": "^1.78.0",
     "react": "^19.3.1",

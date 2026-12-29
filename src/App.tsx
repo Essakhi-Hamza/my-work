@@ -79,6 +79,7 @@ function App() {
 }
 
 function LuxRentApp() {
+
   const { t, i18n } = useTranslation()
   const [activePage, setActivePage] = useState('dashboard')
   const [collapsed, setCollapsed] = useState(false)
@@ -362,7 +363,7 @@ function Dashboard({
         <div className="date-chip"><CalendarDays size={16} /> Monday, 23 November</div>
       </div>
 
-     
+
 
       <h3 className="section-title">{t('todayOverview')}</h3>
       <div className="metric-grid">

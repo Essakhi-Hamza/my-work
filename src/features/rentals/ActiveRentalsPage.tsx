@@ -12,6 +12,7 @@ import {
   ShieldAlert,
   X,
 } from 'lucide-react'
+import { useBackendAuth } from '../../backend/authContext'
 import { getDepositHeld, getRentalOutstanding, getRentalPaid } from './rentalFinance'
 import { relativeDateTime } from './demoRentals'
 import { useRentalStore } from '../shared/RentalStoreContext'
@@ -26,6 +27,7 @@ type Props = { t: (key: string) => string; language: string }
 
 export default function ActiveRentalsPage({ t, language }: Props) {
   const [now, setNow] = useState(() => Date.now())
+  const isPreview = useBackendAuth().status === 'preview'
   const { rentals, history, updateRental, completeRental, addTransaction } = useRentalStore()
   const [query, setQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<'all' | RentalStatus>('all')
@@ -148,9 +150,11 @@ export default function ActiveRentalsPage({ t, language }: Props) {
         </button>
       </div>
 
-      <div className="clients-demo-notice">
-        <ShieldAlert size={18} /><div><strong>{t('demoTag')}</strong><span>{t('rentalsDemoNotice')}</span></div>
-      </div>
+      {isPreview && (
+        <div className="clients-demo-notice">
+          <ShieldAlert size={18} /><div><strong>{t('demoTag')}</strong><span>{t('rentalsDemoNotice')}</span></div>
+        </div>
+      )}
 
       {!showHistory && (
         <div className="rental-status-summary">
@@ -198,10 +202,10 @@ export default function ActiveRentalsPage({ t, language }: Props) {
       {modal && selectedRental && (
         <div className="client-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) closeModal() }}>
           <section className="client-modal rental-modal" role="dialog" aria-modal="true" aria-labelledby="rental-modal-title">
-            <div className="client-modal-heading"><div><p className="section-kicker">{t('demoTag')}</p><h3 id="rental-modal-title">{t(`${modal}RentalTitle`)}</h3></div><button type="button" className="icon-quiet" onClick={closeModal} aria-label={t('close')}><X size={19} /></button></div>
-            {modal === 'extend' && <ExtensionForm rental={selectedRental} t={t} locale={locale} error={error} onSubmit={saveExtension} onCancel={closeModal} />}
-            {modal === 'payment' && <PaymentForm rental={selectedRental} t={t} error={error} onSubmit={savePayment} onCancel={closeModal} />}
-            {modal === 'return' && <ReturnForm rental={selectedRental} t={t} error={error} onSubmit={confirmReturn} onCancel={closeModal} />}
+            <div className="client-modal-heading"><div><p className="section-kicker">{isPreview ? t('demoTag') : 'LUXRENT'}</p><h3 id="rental-modal-title">{t(`${modal}RentalTitle`)}</h3></div><button type="button" className="icon-quiet" onClick={closeModal} aria-label={t('close')}><X size={19} /></button></div>
+            {modal === 'extend' && <ExtensionForm rental={selectedRental} t={t} locale={locale} isPreview={isPreview} error={error} onSubmit={saveExtension} onCancel={closeModal} />}
+            {modal === 'payment' && <PaymentForm rental={selectedRental} t={t} isPreview={isPreview} error={error} onSubmit={savePayment} onCancel={closeModal} />}
+            {modal === 'return' && <ReturnForm rental={selectedRental} t={t} isPreview={isPreview} error={error} onSubmit={confirmReturn} onCancel={closeModal} />}
           </section>
         </div>
       )}
@@ -244,7 +248,7 @@ function DetailRow({ label, value }: { label: string; value: string }) {
   return <div className="rental-detail-row"><span>{label}</span><strong>{value}</strong></div>
 }
 
-function ExtensionForm({ rental, t, locale, error, onSubmit, onCancel }: { rental: Rental; t: (key: string) => string; locale: string; error: string; onSubmit: (event: FormEvent<HTMLFormElement>) => void; onCancel: () => void }) {
+function ExtensionForm({ rental, t, locale, isPreview, error, onSubmit, onCancel }: { rental: Rental; t: (key: string) => string; locale: string; isPreview: boolean; error: string; onSubmit: (event: FormEvent<HTMLFormElement>) => void; onCancel: () => void }) {
   const initialReturn = toLocalInput(new Date(new Date(rental.returnAt).getTime() + 24 * 60 * 60 * 1000))
   const oldReturn = new Date(rental.returnAt)
   const defaultEstimate = Math.ceil((new Date(initialReturn).getTime() - oldReturn.getTime()) / 86400000) * rental.dailyPrice
@@ -252,7 +256,7 @@ function ExtensionForm({ rental, t, locale, error, onSubmit, onCancel }: { renta
   const previewCost = Math.ceil((new Date(newReturn).getTime() - oldReturn.getTime()) / 86400000) * rental.dailyPrice
   return (
     <form className="rental-modal-form" onSubmit={onSubmit}>
-      <p className="client-modal-note">{t('extensionDemoNotice')}</p>
+      <p className="client-modal-note">{t(isPreview ? 'extensionDemoNotice' : 'extensionLiveNotice')}</p>
       <div className="extension-current"><span>{t('currentReturn')}</span><strong>{formatDateTime(rental.returnAt, locale)}</strong></div>
       <label>{t('newReturnDate')}<input name="newReturn" type="datetime-local" value={newReturn} min={toLocalInput(oldReturn)} onChange={(event) => setNewReturn(event.target.value)} required /></label>
       <div className="extension-cost"><span>{t('estimatedExtensionCost')}</span><strong>{formatMoney(Number.isFinite(previewCost) && previewCost > 0 ? previewCost : defaultEstimate)} MAD</strong></div>
@@ -263,10 +267,10 @@ function ExtensionForm({ rental, t, locale, error, onSubmit, onCancel }: { renta
   )
 }
 
-function PaymentForm({ rental, t, error, onSubmit, onCancel }: { rental: Rental; t: (key: string) => string; error: string; onSubmit: (event: FormEvent<HTMLFormElement>) => void; onCancel: () => void }) {
+function PaymentForm({ rental, t, isPreview, error, onSubmit, onCancel }: { rental: Rental; t: (key: string) => string; isPreview: boolean; error: string; onSubmit: (event: FormEvent<HTMLFormElement>) => void; onCancel: () => void }) {
   return (
     <form className="rental-modal-form" onSubmit={onSubmit}>
-      <p className="client-modal-note">{t('paymentDemoNotice')}</p>
+      <p className="client-modal-note">{t(isPreview ? 'paymentDemoNotice' : 'paymentLiveNotice')}</p>
       <div className="extension-cost"><span>{t('outstandingBalance')}</span><strong>{formatMoney(getOutstanding(rental))} MAD</strong></div>
       <label>{t('rentalPaymentAmount')}<input name="amount" type="number" min="1" max={getOutstanding(rental)} step="0.01" required /></label>
       <label>{t('paymentMethod')}<select name="method" defaultValue="cash"><option value="cash">{t('method_cash')}</option><option value="transfer">{t('method_transfer')}</option><option value="card">{t('method_card')}</option></select></label>
@@ -276,10 +280,10 @@ function PaymentForm({ rental, t, error, onSubmit, onCancel }: { rental: Rental;
   )
 }
 
-function ReturnForm({ rental, t, error, onSubmit, onCancel }: { rental: Rental; t: (key: string) => string; error: string; onSubmit: (event: FormEvent<HTMLFormElement>) => void; onCancel: () => void }) {
+function ReturnForm({ rental, t, isPreview, error, onSubmit, onCancel }: { rental: Rental; t: (key: string) => string; isPreview: boolean; error: string; onSubmit: (event: FormEvent<HTMLFormElement>) => void; onCancel: () => void }) {
   return (
     <form className="rental-modal-form" onSubmit={onSubmit}>
-      <p className="client-modal-note">{t('returnDemoNotice')}</p>
+      <p className="client-modal-note">{t(isPreview ? 'returnDemoNotice' : 'returnLiveNotice')}</p>
       <div className="return-form-grid">
         <label>{t('mileage')}<input name="mileage" type="number" min={rental.mileage} defaultValue={rental.mileage} required /></label>
         <label>{t('fuelLevel')} (%)<input name="fuel" type="number" min="0" max="100" defaultValue={rental.fuel} required /></label>
